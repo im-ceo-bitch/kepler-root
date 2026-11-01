@@ -61,3 +61,9 @@ targets:
         PRODUCT_NAME: SpyderRootTests
         PRODUCT_MODULE_NAME: SpyderRootTests
         GENERATE_INFOPLIST_FILE: YES
+        # This is a hosted XCTest bundle. The application target is named
+        # SpyderRootMac, but its PRODUCT_NAME is SpyderRoot (shared with iOS).
+        # XcodeGen's inferred host points at SpyderRootMac.app, which does not
+        # exist. Keep the host path aligned with the actual macOS product.
+        TEST_HOST: '$(BUILT_PRODUCTS_DIR)/SpyderRoot.app/Contents/MacOS/SpyderRoot'
+        BUNDLE_LOADER: '$(TEST_HOST)'

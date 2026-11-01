@@ -7,6 +7,19 @@ class BuildInputTests(unittest.TestCase):
   mac=plistlib.loads((ROOT/'Config/macOS-Info.plist').read_bytes())
   for key in ['CFBundleDisplayName','CFBundleIdentifier','CFBundleShortVersionString']:
    self.assertEqual(ios[key],mac[key])
+ def test_macos_test_host_matches_packaged_app(self):
+  # The generated target name (SpyderRootMac) is NOT the .app product name.
+  # A regression here breaks xcodebuild test with exit code 70 before tests run.
+  spec=(ROOT/'project.yml').read_text()
+  app_settings=spec.split('  SpyderRootMacTests:',1)[0]
+  test_settings=spec.split('  SpyderRootMacTests:',1)[1]
+  import re
+  app_name=re.search(r'^    PRODUCT_NAME:\s*(\S+)\s*$',app_settings,re.M)
+  self.assertIsNotNone(app_name)
+  expected=f'$(BUILT_PRODUCTS_DIR)/{app_name.group(1)}.app/Contents/MacOS/{app_name.group(1)}'
+  self.assertIn(f"TEST_HOST: '{expected}'",test_settings)
+  self.assertIn("BUNDLE_LOADER: '$(TEST_HOST)'",test_settings)
+  self.assertIn('      - target: SpyderRootMac',test_settings)
  def test_mac_can_connect_without_public_listener(self):
   ent=plistlib.loads((ROOT/'Config/macOS.entitlements').read_bytes())
   self.assertTrue(ent['com.apple.security.app-sandbox'])
