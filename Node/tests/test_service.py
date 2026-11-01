@@ -1,0 +1,115 @@
+import importlib.util,json,secrets,sys,tempfile,threading,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import Request,urlopen
+from urllib.error import HTTPError
+from types import SimpleNamespace
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'Node'))
+from service import RootService,Rejected,initialize,encoded,preimage,Server,Handler
+
+def public(key):return key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw).hex()
+class ServiceTests(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory();self.home=Path(self.temp.name)/'data';self.key=Ed25519PrivateKey.generate()
+  initialize(self.home,public(self.key));self.root=RootService(self.home,ROOT/'Engine')
+ def tearDown(self):self.root.close();self.root.db.close();self.temp.cleanup()
+ def headers(self,method='GET',path='/admin/status',body=b'',**kwargs):
+  key=kwargs.get('key',self.key);stamp=str(kwargs.get('stamp',int(time.time())));nonce=kwargs.get('nonce',secrets.token_hex(16))
+  msg=preimage(kwargs.get('server',self.root.server_id),stamp,nonce,method,path,body)
+  return {'X-Root-Key':public(key),'X-Root-Time':stamp,'X-Root-Nonce':nonce,'X-Root-Signature':key.sign(msg).hex()}
+ def test_valid_signature_and_persistent_replay_protection(self):
+  h=self.headers();self.root.authorize(h,'GET','/admin/status',b'')
+  with self.assertRaises(Rejected):self.root.authorize(h,'GET','/admin/status',b'')
+  other=RootService(self.home,ROOT/'Engine')
+  try:
+   with self.assertRaises(Rejected):other.authorize(h,'GET','/admin/status',b'')
+  finally:other.db.close()
+ def test_wrong_key_expired_wrong_origin_and_modified_payload_are_rejected(self):
+  cases=[self.headers(key=Ed25519PrivateKey.generate()),self.headers(stamp=int(time.time())-120),self.headers(server='other-server')]
+  for h in cases:
+   with self.assertRaises(Rejected):self.root.authorize(h,'GET','/admin/status',b'')
+  h=self.headers('POST','/admin/network/start',b'{}')
+  with self.assertRaises(Rejected):self.root.authorize(h,'POST','/admin/network/stop',b'{}')
+  with self.assertRaises(Rejected):self.root.authorize(h,'POST','/admin/network/start',b'{"a":1}')
+ def test_local_owner_cannot_be_replaced_silently(self):
+  initialize(self.home,public(self.key))
+  with self.assertRaises(SystemExit):initialize(self.home,public(Ed25519PrivateKey.generate()))
+ def create(self):
+  spec=importlib.util.spec_from_file_location('gateway',ROOT/'Engine/gateway/spider_wallet_gateway.py');gateway=importlib.util.module_from_spec(spec);spec.loader.exec_module(gateway)
+  self.gateway=gateway;address=gateway.pubkey_address(bytes.fromhex(public(self.key)))
+  def validator_run(args,**kwargs):
+   value=json.loads(kwargs['input']);return SimpleNamespace(stdout=encoded({'genesis_hash':'a'*64,'validators':{'chain_id':'spider-devnet-1','genesis_hash':'a'*64,'members':value['members']}}))
+  with patch.object(Path,'is_file',return_value=True),patch('service.subprocess.run',side_effect=validator_run):
+   return self.root.configure({'treasury':address,'supply_spd':'1000000'})
+ def test_network_creation_is_one_time_and_preserves_four_distinct_keys(self):
+  self.create();configs=[json.loads((self.root.network/f'validator-{i}.json').read_text()) for i in range(4)]
+  self.assertEqual(len(set(c['key_hex'] for c in configs)),4)
+  self.assertEqual(len(set(c['listen'] for c in configs)),4)
+  self.assertTrue(all(c['wallet_devnet_live'] for c in configs))
+  self.assertTrue(all(c['genesis']==configs[0]['genesis'] for c in configs))
+  self.assertEqual(configs[0]['genesis']['assets'][0]['initial_supply'],1000000*10**9)
+  for p in self.root.network.glob('*.json'):self.assertEqual(p.stat().st_mode&0o777,0o600)
+  before=(self.root.network/'manifest.json').read_bytes()
+  with self.assertRaises(Rejected):self.root.configure({'treasury':'x','supply_spd':'1'})
+  self.assertEqual(before,(self.root.network/'manifest.json').read_bytes())
+ def test_initial_supply_bounds_and_runtime_validation_fail_closed(self):
+  for bad in ['0','-1','1.5','10000000000','nan']:
+   with self.assertRaises(Rejected):self.root.configure({'treasury':'spider1'+'q'*38,'supply_spd':bad})
+  with patch.object(Path,'is_file',return_value=True),patch('service.subprocess.run',side_effect=ValueError()):
+   with self.assertRaises(Rejected):self.root.configure({'treasury':'spider1'+'q'*38,'supply_spd':'1'})
+  self.assertFalse(self.root.network.exists())
+ def test_invalid_signature_never_creates_treasury_pending(self):
+  self.create()
+  with self.assertRaises(Rejected):self.root.transfer({'payload':{},'signature':'00','public_key':public(self.key)})
+  self.assertIsNone(self.root.db.execute('SELECT * FROM pending').fetchone())
+ def test_unconfigured_status_is_truthful(self):
+  data=self.root.status();self.assertFalse(data['configured']);self.assertIsNone(data['chain'])
+  self.assertEqual(sum(v['running'] for v in data['validators']),0)
+  with self.assertRaises(Rejected):self.root.start()
+ def test_http_health_and_signed_admin_roundtrip(self):
+  server=Server(('127.0.0.1',0),Handler);server.root=self.root
+  thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base=f'http://127.0.0.1:{server.server_port}'
+  try:
+   with urlopen(base+'/health') as res:self.assertEqual(json.load(res)['service'],'spyder-root')
+   with self.assertRaises(HTTPError) as e:urlopen(base+'/admin/status')
+   self.assertEqual(e.exception.code,401)
+   h=self.headers()
+   with urlopen(Request(base+'/admin/status',headers=h)) as res:self.assertFalse(json.load(res)['configured'])
+   with self.assertRaises(HTTPError) as e:urlopen(Request(base+'/admin/status',headers=h))
+   self.assertEqual(e.exception.code,409)
+  finally:server.shutdown();server.server_close();thread.join()
+if __name__=='__main__':unittest.main()
+
+class TreasuryPendingTests(unittest.TestCase):
+ setUp=ServiceTests.setUp
+ tearDown=ServiceTests.tearDown
+ create=ServiceTests.create
+ def signed(self,recipient=None):
+  sender=self.gateway.pubkey_address(bytes.fromhex(public(self.key)))
+  dest=recipient or self.gateway.pubkey_address(bytes.fromhex(public(Ed25519PrivateKey.generate())))
+  payload={'chain_id':'spider-devnet-1','sender':sender,'recipient':dest,'asset_id':'SPD','amount':10,'nonce':0,'gas_limit':21000,'max_fee_per_gas':1,'expiry_height':50}
+  fields=['chain_id','sender','recipient','asset_id','amount','nonce','gas_limit','max_fee_per_gas','expiry_height']
+  data=b'SPIDER/TX/TRANSFER/V1\0'
+  for field in fields[:4]:
+   text=payload[field].encode();data+=len(text).to_bytes(4,'big')+text
+  for field in fields[4:]:data+=payload[field].to_bytes(8,'big')
+  return {'payload':payload,'public_key':public(self.key),'signature':self.key.sign(data).hex()}
+ def test_lost_gateway_response_keeps_signed_payload_and_blocks_new_nonce_use(self):
+  self.create();first=self.signed();second=self.signed()
+  with patch.object(self.root,'rpc',return_value=None),patch('service.urlopen',side_effect=OSError()):
+   with self.assertRaises(Rejected):self.root.transfer(first)
+   row=self.root.db.execute('SELECT payload FROM pending').fetchone();self.assertIsNotNone(row)
+   stored=json.loads(row[0]);self.assertEqual(stored['signed'],first)
+   with self.assertRaises(Rejected) as e:self.root.transfer(second)
+   self.assertEqual(e.exception.code,'pending_transfer_exists')
+ def test_finality_clears_pending_but_queued_status_does_not(self):
+  self.create();first=self.signed()
+  with patch.object(self.root,'rpc',return_value=None),patch('service.urlopen',side_effect=OSError()):
+   with self.assertRaises(Rejected):self.root.transfer(first)
+  with patch.object(self.root,'rpc',return_value={'finalized':False}):self.assertIsNotNone(self.root.pending_state())
+  with patch.object(self.root,'rpc',return_value={'finalized':True,'height':2}):self.assertIsNone(self.root.pending_state())
+  row=self.root.db.execute('SELECT result FROM audit ORDER BY id DESC LIMIT 1').fetchone()
+  self.assertEqual(row[0],'finalized')

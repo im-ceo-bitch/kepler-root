@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+# Usage: bash Node/install-mac.sh PUBLIC_OWNER_KEY
+[[ "$(uname -s)" == Darwin ]] || { echo 'Run this installer on your Mac.'; exit 1; }
+OWNER_KEY="${1:-}"
+[[ "$OWNER_KEY" =~ ^[0-9a-f]{64}$ ]] || { echo 'Pass the public owner key from Spyder Root → Подключение. Never pass the seed phrase.'; exit 1; }
+command -v cargo >/dev/null || { echo 'Install Rust: brew install rust'; exit 1; }
+PYTHON_BIN=""
+for candidate in python3.12 python3.13 python3.14 python3.11 python3; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; assert sys.version_info >= (3,11)' 2>/dev/null; then
+    PYTHON_BIN="$(command -v "$candidate")"; break
+  fi
+done
+[[ -n "$PYTHON_BIN" ]] || { echo 'Install Python: brew install python@3.12'; exit 1; }
+SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
+DEST="$HOME/Library/Application Support/SpyderRoot"
+SERVICE_PLIST="$HOME/Library/LaunchAgents/com.spyder.root.node.plist"
+# Build before replacing an installed runtime. This does not rewrite any ledger.
+cargo build --manifest-path "$SOURCE/Engine/Cargo.toml" --locked --release --bin spider-validator --bin spider-root-validate
+mkdir -p "$DEST" "$DEST/logs" "$HOME/Library/LaunchAgents"
+chmod 700 "$DEST" "$DEST/logs"
+"$PYTHON_BIN" -m venv "$DEST/venv"
+"$DEST/venv/bin/pip" install -r "$SOURCE/Node/requirements.txt"
+# Check owner compatibility before changing the running service.
+"$DEST/venv/bin/python" "$SOURCE/Node/service.py" --home "$DEST/data" --engine "$DEST/runtime/Engine" --owner-public-key "$OWNER_KEY" --init-only
+if [[ -f "$SERVICE_PLIST" ]]; then launchctl bootout "gui/$(id -u)" "$SERVICE_PLIST" 2>/dev/null || true; fi
+mkdir -p "$DEST/runtime/Engine/target/release" "$DEST/runtime/Engine/gateway" "$DEST/runtime/Node"
+cp "$SOURCE/Engine/target/release/spider-validator" "$DEST/runtime/Engine/target/release/"
+cp "$SOURCE/Engine/target/release/spider-root-validate" "$DEST/runtime/Engine/target/release/"
+cp "$SOURCE/Engine/gateway/spider_wallet_gateway.py" "$DEST/runtime/Engine/gateway/"
+cp "$SOURCE/Node/service.py" "$DEST/runtime/Node/"
+export ROOT_INSTALL_DEST="$DEST" ROOT_INSTALL_PLIST="$SERVICE_PLIST"
+"$PYTHON_BIN" - <<'PY'
+import os,plistlib
+from pathlib import Path
+root=Path(os.environ['ROOT_INSTALL_DEST']);p=Path(os.environ['ROOT_INSTALL_PLIST'])
+value={'Label':'com.spyder.root.node','ProgramArguments':[str(root/'venv/bin/python'),str(root/'runtime/Node/service.py'),'--home',str(root/'data'),'--engine',str(root/'runtime/Engine')],
+ 'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':15,'AbandonProcessGroup':False,
+ 'StandardOutPath':str(root/'logs/service.log'),'StandardErrorPath':str(root/'logs/service-error.log'),'Umask':63}
+p.write_bytes(plistlib.dumps(value));p.chmod(0o600)
+PY
+launchctl bootstrap "gui/$(id -u)" "$SERVICE_PLIST"
+echo 'Spyder Node installed. Open Spyder Root → Подключение → http://127.0.0.1:29100'
+echo 'The service starts at user login. Login after a reboot/FileVault unlock is required.'
+echo 'For iPhone: publish an HTTPS Cloudflare Tunnel hostname to http://127.0.0.1:29100.'
+echo 'For Wallet: a separate HTTPS hostname to http://127.0.0.1:29080 after starting the network.'
