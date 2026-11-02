@@ -9,6 +9,10 @@ options={'method':'app-store-connect','destination':'upload','signingStyle':'aut
 PY
 for target in ios macos; do
   [[ "$PLATFORM" == both || "$PLATFORM" == "$target" ]] || continue
+  if [[ "$target" == macos ]]; then
+    # Fail before requesting cloud distribution if the archive lost its sandbox.
+    python3 ci/verify_macos_signature.py "$RUNNER_TEMP/Root-macos.xcarchive/Products/Applications/SpyderRoot.app"
+  fi
   xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Root-$target.xcarchive" \
     -exportPath "$RUNNER_TEMP/RootExport-$target" \
     -exportOptionsPlist "$RUNNER_TEMP/root-signing/ExportOptions.plist" \

@@ -27,6 +27,14 @@ for target in ios macos; do
   if [[ "$target" == ios ]]; then plist="$app/Info.plist"; else plist="$app/Contents/Info.plist"; fi
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.spyder.root
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$number"
-  if [[ "$target" == macos ]]; then lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64; fi
+  if [[ "$target" == macos ]]; then
+    lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64
+    # Crucial: a fully *unsigned* Mac archive loses its sandbox during cloud export.
+    # Add an ad-hoc signature with the real entitlements to the archive. Xcode's
+    # App Store Connect export then replaces this with distribution signing.
+    codesign --force --sign - --options runtime \
+      --entitlements Config/macOS.entitlements "$app"
+    python3 ci/verify_macos_signature.py "$app"
+  fi
   echo "Compiled and archived $target build $number." >> "$GITHUB_STEP_SUMMARY"
 done

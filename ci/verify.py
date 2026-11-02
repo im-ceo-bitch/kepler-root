@@ -9,3 +9,14 @@ for p in (root/'App/Assets.xcassets').rglob('Contents.json'):
  for item in data.get('images',[]):assert (p.parent/item['filename']).is_file()
 assert 'com.spyder.root' in (root/'project.yml').read_text()
 print('Root source, plist files and image assets verified.')
+
+# Validate both the source entitlement and target association. A true value in
+# the plist alone is not evidence that an exported binary was signed with it.
+mac_entitlements=plistlib.loads((root/'Config/macOS.entitlements').read_bytes())
+for key in ('com.apple.security.app-sandbox', 'com.apple.security.network.client'):
+ assert mac_entitlements.get(key) is True, f'Missing macOS signing entitlement: {key}'
+project=(root/'project.yml').read_text()
+mac_section=project.split('  SpyderRootMac:',1)[1].split('  SpyderRootMacTests:',1)[0]
+assert 'CODE_SIGN_ENTITLEMENTS: Config/macOS.entitlements' in mac_section
+assert (root/'ci/verify_macos_signature.py').is_file()
+print('macOS sandbox source and target configuration verified.')
