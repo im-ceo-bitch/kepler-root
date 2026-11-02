@@ -21,7 +21,37 @@ struct RootAudit: Decodable {
 struct RootAccount: Decodable { let address: String; let nonce: UInt64; let balances: [String: UInt64]; let height: UInt64 }
 struct RootTreasury: Decodable { let account: RootAccount? }
 struct RootWalletAccess: Decodable { let token: String; let genesis_hash: String }
-struct RootAck: Decodable { let status: String }
+struct RootAck: Decodable { let status: String; let id: String? }
+
+// Refuse a connected controller that belongs to a different chain or treasury.
+// Process liveness is not proof of consensus finality; never infer it here.
+enum RootNetworkTrust {
+    static func verify(_ status: RootStatus, serverID: String, treasuryAddress: String) throws {
+        guard status.server_id == serverID else {
+            throw RootFailure.message("Изменился идентификатор сервера Root. Подключение отклонено.")
+        }
+        guard status.configured == (status.manifest != nil) else {
+            throw RootFailure.message("Несогласованное состояние сети Root.")
+        }
+        guard let manifest = status.manifest else {
+            guard status.chain == nil else { throw RootFailure.message("Нет manifest для активной сети.") }
+            return
+        }
+        guard manifest.chain_id == SpiderDevnetSigner.chainID,
+              manifest.network == "DEVNET", manifest.treasury == treasuryAddress,
+              manifest.genesis_hash.count == 64,
+              manifest.genesis_hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw RootFailure.message("Несовпадение genesis, казначейства или Spider Devnet.")
+        }
+        if let chain = status.chain {
+            guard chain.chain_id == manifest.chain_id,
+                  chain.genesis_hash == manifest.genesis_hash,
+                  chain.finality == "verified_bft_evidence_research" else {
+                throw RootFailure.message("RPC не подтверждает выбранную Devnet.")
+            }
+        }
+    }
+}
 
 // File-scoped because Swift does not allow types nested inside generic functions.
 // Keep the wire format unchanged: {"error": "..."}.

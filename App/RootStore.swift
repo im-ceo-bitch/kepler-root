@@ -57,6 +57,7 @@ import CryptoKit
             let health = try await candidate.health()
             let snapshot: RootStatus = try await candidate.request(path: "/admin/status", key: key, serverID: health.server_id)
             guard epoch == sessionEpoch else { return }
+            try RootNetworkTrust.verify(snapshot, serverID: health.server_id, treasuryAddress: treasuryAddress)
             api = candidate; serverID = health.server_id; status = snapshot; connected = true
             endpoint = candidate.origin.absoluteString
             UserDefaults.standard.set(endpoint, forKey: "root.endpoint"); lastRefresh = Date()
@@ -68,10 +69,17 @@ import CryptoKit
         defer { refreshInProgress = false }
         do {
             let snapshot: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
+            try RootNetworkTrust.verify(snapshot, serverID: serverID, treasuryAddress: treasuryAddress)
             let history: RootAudit = try await api.request(path: "/admin/audit", key: key, serverID: serverID)
             var balance: RootAccount?
             if snapshot.configured {
                 let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
+                if let account = treasury.account {
+                    guard account.address == treasuryAddress,
+                          snapshot.chain == nil || account.height <= snapshot.chain!.height else {
+                        throw RootFailure.message("Казначейский счёт не соответствует выбранной сети.")
+                    }
+                }
                 balance = treasury.account
             }
             guard epoch == sessionEpoch else { return }
@@ -99,11 +107,15 @@ import CryptoKit
                 throw RootFailure.message("Проверь адрес получателя и сумму SPD.")
             }
             let latest: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
+            try RootNetworkTrust.verify(latest, serverID: serverID, treasuryAddress: treasuryAddress)
             guard latest.pending == nil, let chain = latest.chain, latest.manifest?.treasury == treasuryAddress else {
                 throw RootFailure.message("Сеть недоступна, есть ожидающая транзакция или ключ не совпадает с казначейством.")
             }
             let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
-            guard let account = treasury.account else { throw RootFailure.message("Баланс не получен.") }
+            guard let account = treasury.account, account.address == treasuryAddress,
+                  account.height <= chain.height else {
+                throw RootFailure.message("Нет подтверждённого баланса нужного казначейства.")
+            }
             let (required, overflow) = units.addingReportingOverflow(SpiderDevnetSigner.baseGas * SpiderDevnetSigner.defaultGasPrice)
             guard !overflow, account.balances["SPD", default: 0] >= required else { throw RootFailure.message("Недостаточно SPD с учётом комиссии.") }
             let signingKey = try SpiderProtocolV1.devnetSigningKey(mnemonic: RootVault.read())
@@ -111,9 +123,12 @@ import CryptoKit
             let payload = try SpiderDevnetSigner.makeSPDTransfer(from: treasuryAddress, to: destination,
                 amountAtomic: units, nonce: account.nonce, certifiedHeight: chain.height)
             let signed = try SpiderDevnetSigner.sign(payload, privateKey: signingKey)
-            let _: RootAck = try await api.request(path: "/admin/treasury/transfer", method: "POST",
+            let receipt: RootAck = try await api.request(path: "/admin/treasury/transfer", method: "POST",
                 body: JSONEncoder().encode(signed), key: key, serverID: serverID)
             guard sessionEpoch == epoch else { return }
+            guard receipt.status == "queued_not_finalized", receipt.id == signed.id() else {
+                throw RootFailure.message("Шлюз не подтвердил ID той же подписанной транзакции.")
+            }
             notice = "Перевод поставлен в очередь. Ожидаем подтверждения блокчейна."
             await refresh()
         } catch { if sessionEpoch == epoch { self.error = error.localizedDescription }; await refresh() }
