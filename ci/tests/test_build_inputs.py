@@ -33,3 +33,12 @@ class BuildInputTests(unittest.TestCase):
   self.assertLess(source.index('private struct RootHTTPFault: Decodable'),source.index('final class RootAPI'))
   self.assertIn('JSONDecoder().decode(RootHTTPFault.self, from: data)',source)
   self.assertNotIn('struct Fault: Decodable',source)
+
+ def test_rootstore_catch_does_not_shadow_published_error(self):
+  # Inside `catch` Swift binds `error` to an immutable Error existential.
+  # All writes to the model's @Published String? property must use self.error.
+  source=(ROOT/'App/RootStore.swift').read_text()
+  import re
+  self.assertIn('@Published var error: String?', source)
+  self.assertEqual(source.count('self.error = error.localizedDescription'), 5)
+  self.assertFalse(re.search(r'(?<![\w.])error\s*=\s*error\.localizedDescription', source))

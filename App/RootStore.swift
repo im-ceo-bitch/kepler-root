@@ -41,7 +41,7 @@ import CryptoKit
             key = resolvedKey; publicKey = RootIdentity.publicKey(resolvedKey); treasuryAddress = treasury
             hasIdentity = true; unlocked = true
             if !endpoint.isEmpty { await connect() }
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
     func lock() {
         epoch += 1; key = nil; api = nil; unlocked = false; connected = false
@@ -60,7 +60,7 @@ import CryptoKit
             api = candidate; serverID = health.server_id; status = snapshot; connected = true
             endpoint = candidate.origin.absoluteString
             UserDefaults.standard.set(endpoint, forKey: "root.endpoint"); lastRefresh = Date()
-        } catch { if epoch == sessionEpoch { connected = false; error = error.localizedDescription } }
+        } catch { if epoch == sessionEpoch { connected = false; self.error = error.localizedDescription } }
     }
     func refresh() async {
         guard !refreshInProgress, let api, let key else { return }
@@ -87,7 +87,7 @@ import CryptoKit
             guard epoch == sessionEpoch else { return }
             notice = response.status == "starting" ? "Запуск запрошен. Подтверждение сети появится после подключения узлов." : "Операция выполнена: " + response.status
             await refresh()
-        } catch { if epoch == sessionEpoch { error = error.localizedDescription } }
+        } catch { if epoch == sessionEpoch { self.error = error.localizedDescription } }
     }
     func sendSPD(to recipient: String, amount: String) async {
         guard !busy, let api, let key else { return }
@@ -116,7 +116,7 @@ import CryptoKit
             guard sessionEpoch == epoch else { return }
             notice = "Перевод поставлен в очередь. Ожидаем подтверждения блокчейна."
             await refresh()
-        } catch { if sessionEpoch == epoch { error = error.localizedDescription }; await refresh() }
+        } catch { if sessionEpoch == epoch { self.error = error.localizedDescription }; await refresh() }
     }
     func revealWalletAccess() async {
         guard let api, let key else { return }; let sessionEpoch = epoch
@@ -125,6 +125,6 @@ import CryptoKit
             _ = try RootVault.read()
             let result: RootWalletAccess = try await api.request(path: "/admin/wallet-access", method: "POST", body: Data("{}".utf8), key: key, serverID: serverID)
             guard epoch == sessionEpoch else { return }; access = result
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
 }
