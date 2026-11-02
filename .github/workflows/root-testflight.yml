@@ -5,8 +5,8 @@ on:
       platform:
         description: Which platform to upload
         type: choice
-        options: [both, ios, macos]
-        default: both
+        options: [ios, macos, both]
+        default: ios
   workflow_run:
     workflows: ['Spyder Root - Unpack Update']
     types: [completed]
@@ -30,7 +30,8 @@ jobs:
         shell: bash
     env:
       BUNDLE_ID: com.spyder.root
-      PLATFORM: ${{ inputs.platform || 'both' }}
+      # Automatic unpack runs deliver iOS only; macOS is explicit and independent.
+      PLATFORM: ${{ github.event_name == 'workflow_run' && 'ios' || inputs.platform || 'ios' }}
     steps:
       - uses: actions/checkout@v4
         with:
