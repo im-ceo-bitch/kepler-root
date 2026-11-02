@@ -23,6 +23,12 @@ struct RootTreasury: Decodable { let account: RootAccount? }
 struct RootWalletAccess: Decodable { let token: String; let genesis_hash: String }
 struct RootAck: Decodable { let status: String }
 
+// File-scoped because Swift does not allow types nested inside generic functions.
+// Keep the wire format unchanged: {"error": "..."}.
+private struct RootHTTPFault: Decodable {
+    let error: String
+}
+
 private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
@@ -72,8 +78,7 @@ final class RootAPI {
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, data.count <= 2_000_000 else { throw RootFailure.message("Некорректный ответ сервера.") }
         guard (200..<300).contains(http.statusCode) else {
-            struct Fault: Decodable { let error: String }
-            let fault = (try? JSONDecoder().decode(Fault.self, from: data).error) ?? "request_failed"
+            let fault = (try? JSONDecoder().decode(RootHTTPFault.self, from: data).error) ?? "request_failed"
             throw RootFailure.message("Сервер: \(fault) (HTTP \(http.statusCode)).")
         }
         return try JSONDecoder().decode(T.self, from: data)

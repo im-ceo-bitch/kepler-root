@@ -25,3 +25,11 @@ class BuildInputTests(unittest.TestCase):
   self.assertTrue(ent['com.apple.security.app-sandbox'])
   self.assertTrue(ent['com.apple.security.network.client'])
   self.assertNotIn('com.apple.security.network.server',ent)
+
+ def test_http_error_decoder_is_file_scoped(self):
+  source=(ROOT/'App/RootAPI.swift').read_text()
+  # Swift disallows nested type declarations in generic functions (request<T>).
+  self.assertIn('private struct RootHTTPFault: Decodable',source)
+  self.assertLess(source.index('private struct RootHTTPFault: Decodable'),source.index('final class RootAPI'))
+  self.assertIn('JSONDecoder().decode(RootHTTPFault.self, from: data)',source)
+  self.assertNotIn('struct Fault: Decodable',source)
