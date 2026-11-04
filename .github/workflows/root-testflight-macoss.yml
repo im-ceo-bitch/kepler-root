@@ -1,0 +1,230 @@
+name: Spyder Root - TestFlight iOS and macOS
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Which platform to upload
+        type: choice
+        options: [both, ios, macos]
+        default: both
+  workflow_run:
+    workflows: ['Spyder Root - Unpack Update']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: spyder-root-testflight
+  cancel-in-progress: false
+jobs:
+  testflight:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUNDLE_ID: com.spyder.root
+      PLATFORM: ${{ inputs.platform || 'both' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Select the exact commit applied by the unpacker
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" -n root-applied-revision -D "$RUNNER_TEMP/root-revision"
+          REVISION="$(tr -d '\r\n' < "$RUNNER_TEMP/root-revision/root-applied-revision.txt")"
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          git fetch origin main
+          git merge-base --is-ancestor "$REVISION" origin/main
+          git checkout --detach "$REVISION"
+      - name: Verify project and toolchain
+        run: |
+          set -euo pipefail
+          test -f project.yml || { echo '::error::Upload root-update.zip and let the unpacker finish first.'; exit 1; }
+          xcodebuild -version
+          test "$(uname -m)" = x86_64
+          python3 ci/verify.py
+          python3 -m venv "$RUNNER_TEMP/root-tests"
+          "$RUNNER_TEMP/root-tests/bin/pip" install -r Node/requirements.txt
+          "$RUNNER_TEMP/root-tests/bin/python" -m unittest discover -s Node/tests -v
+          python3 -m unittest discover -s ci/tests -v
+      - name: Generate Xcode project and test shared logic on Mac
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          xcodegen generate
+          xcodebuild -project SpyderRoot.xcodeproj -scheme SpyderRootMac -configuration Debug \
+            -destination 'platform=macOS,arch=x86_64' -derivedDataPath "$RUNNER_TEMP/RootTests" \
+            CODE_SIGNING_ALLOWED=NO test
+      - name: Prepare API credentials - no P12
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          python3 ci/prepare_signing.py
+      - name: Choose unused build numbers from Apple
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: node ci/reserve_build.mjs
+      - name: Confirm requested upload platforms
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            both|ios|macos) ;;
+            *) echo "::error::Unexpected platform: $PLATFORM"; exit 1 ;;
+          esac
+          echo "Requested TestFlight platform(s): $PLATFORM" >> "$GITHUB_STEP_SUMMARY"
+          echo "Selected platform: $PLATFORM"
+      - name: Build iOS and macOS archives
+        env:
+          SPYDER_ROOT_SERVER_URL: ${{ secrets.SPYDER_ROOT_SERVER_URL }}
+        run: |
+          set -euo pipefail
+          bash ci/archive.sh
+      - name: Cloud sign and upload archives to TestFlight
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          bash ci/upload.sh
+      - name: Confirm each uploaded build with App Store Connect
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { createPrivateKey, sign } from 'node:crypto';
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { join } from 'node:path';
+
+          const { APP_STORE_CONNECT_KEY_ID: kid, APP_STORE_CONNECT_ISSUER_ID: issuer,
+            ASC_KEY_PATH: keyPath, BUNDLE_ID: bundleId, BUILD_NUMBER: base,
+            RUNNER_TEMP: runnerTemp, PLATFORM: requested, GITHUB_STEP_SUMMARY: summary } = process.env;
+          for (const [name, value] of Object.entries({kid,issuer,keyPath,bundleId,base,runnerTemp,requested,summary})) {
+            if (!value) throw new Error(`Required upload verification variable missing: ${name}`);
+          }
+          if (!['both','ios','macos'].includes(requested)) throw new Error(`Invalid platform: ${requested}`);
+          const baseNumber = Number(base);
+          if (!Number.isSafeInteger(baseNumber) || baseNumber < 1) throw new Error('Invalid build number');
+          const expected = [];
+          for (const platform of ['ios','macos']) {
+            if (requested !== 'both' && requested !== platform) continue;
+            const bundle = platform === 'ios'
+              ? join(runnerTemp,'Root-ios.xcarchive','Products','Applications','SpyderRoot.app','Info.plist')
+              : join(runnerTemp,'Root-macos.xcarchive','Products','Applications','SpyderRoot.app','Contents','Info.plist');
+            const plistValue = key => execFileSync('/usr/libexec/PlistBuddy',['-c',`Print :${key}`,bundle],{encoding:'utf8'}).trim();
+            const number = String(baseNumber + (platform === 'macos' ? 1 : 0));
+            if (plistValue('CFBundleIdentifier') !== bundleId || plistValue('CFBundleVersion') !== number)
+              throw new Error(`Archive metadata mismatch for ${platform}`);
+            expected.push({platform, apiPlatform: platform === 'ios' ? 'IOS' : 'MAC_OS', number,
+              marketingVersion: plistValue('CFBundleShortVersionString')});
+          }
+          appendFileSync(summary, `## Apple processing confirmation\n${expected.map(x=>`- ${x.platform}: ${x.marketingVersion} (${x.number})`).join('\n')}\n`);
+
+          const b64 = data => Buffer.from(JSON.stringify(data)).toString('base64url');
+          const key = createPrivateKey(readFileSync(keyPath));
+          let jwt = '';
+          let jwtExpires = 0;
+          function token() {
+            if (jwt && Date.now()/1000 < jwtExpires-60) return jwt;
+            const now = Math.floor(Date.now()/1000);
+            const unsigned = `${b64({alg:'ES256',kid,typ:'JWT'})}.${b64({iss:issuer,iat:now-15,exp:now+600,aud:'appstoreconnect-v1'})}`;
+            jwt = `${unsigned}.${sign('sha256', Buffer.from(unsigned),{key,dsaEncoding:'ieee-p1363'}).toString('base64url')}`;
+            jwtExpires = now+600;
+            return jwt;
+          }
+          async function get(path, optional = false) {
+            const url = new URL(path, 'https://api.appstoreconnect.apple.com');
+            if (url.hostname !== 'api.appstoreconnect.apple.com' || url.protocol !== 'https:') throw new Error('Unsafe API URL');
+            for (let attempt=0; attempt<4; attempt++) {
+              const response = await fetch(url,{headers:{Authorization:`Bearer ${token()}`,Accept:'application/json'},signal:AbortSignal.timeout(20000)});
+              if (response.ok) return await response.json();
+              if ([429,500,502,503,504].includes(response.status) && attempt<3) {
+                await new Promise(resolve => setTimeout(resolve,(attempt+1)*2000));
+                continue;
+              }
+              const body = (await response.text()).slice(0,300);
+              if (optional && [400,403,404].includes(response.status)) return {data:[], unavailable:`HTTP ${response.status}`};
+              throw new Error(`Apple API ${url.pathname}: HTTP ${response.status} ${body}`);
+            }
+            throw new Error('Apple API retry limit reached');
+          }
+          const query = (endpoint, params) => {
+            const url = new URL(endpoint,'https://api.appstoreconnect.apple.com');
+            for (const [k,v] of Object.entries(params)) url.searchParams.set(k,v);
+            return url.pathname+url.search;
+          };
+          const apps = (await get(query('/v1/apps',{'filter[bundleId]':bundleId,'fields[apps]':'bundleId',limit:'10'}))).data || [];
+          const matches = apps.filter(item => item.attributes?.bundleId === bundleId);
+          if (matches.length!==1) throw new Error(`Expected one App Store Connect app with bundle ID ${bundleId}; found ${matches.length}`);
+          const appId=matches[0].id;
+          const pending = new Map(expected.map(item=>[item.platform,item]));
+          const deadline = Date.now()+12*60*1000;
+          let lastStates = new Map();
+          for (;;) {
+            for (const item of [...pending.values()]) {
+              const builds = (await get(query('/v1/builds', {
+                'filter[app]':appId, 'filter[version]':item.number,
+                'filter[preReleaseVersion.platform]':item.apiPlatform,
+                'fields[builds]':'version,processingState,uploadedDate', limit:'20'
+              }))).data || [];
+              const matches=builds.filter(b=>b.attributes?.version===item.number);
+              if (matches.length>1) throw new Error(`Duplicate ${item.platform} build ${item.number} returned from Apple`);
+              if (matches.length) {
+                const state=matches[0].attributes?.processingState;
+                lastStates.set(item.platform,`build ${item.number}: ${state}`);
+                console.log(`Apple ${item.platform} build ${item.number}: ${state}`);
+                if (state==='FAILED' || state==='INVALID') throw new Error(`Apple rejected ${item.platform} build ${item.number} (${state}). Check Build Uploads in App Store Connect.`);
+                if (state==='VALID') {
+                  appendFileSync(summary,`- ✅ Apple processed ${item.platform} build ${item.number} (VALID)\n`);
+                  pending.delete(item.platform);
+                  continue;
+                }
+              } else {
+                lastStates.set(item.platform,`build ${item.number}: not yet listed`);
+              }
+              // Optional diagnostics: Apple may create a buildUpload record before processing the build.
+              const uploads = await get(query(`/v1/apps/${encodeURIComponent(appId)}/buildUploads`,{
+                'fields[buildUploads]':'cfBundleVersion,platform,state,createdDate', limit:'200'
+              }),true);
+              const upload = (uploads.data || []).find(u=>u.attributes?.cfBundleVersion === item.number && u.attributes?.platform === item.apiPlatform);
+              if (upload) {
+                const state = upload.attributes?.state;
+                const label = typeof state==='object' ? (state?.state || state?.status || JSON.stringify(state)) : String(state);
+                lastStates.set(item.platform,`upload ${item.number}: ${label}`);
+                console.log(`Apple ${item.platform} upload ${item.number}: ${label}`);
+                if (/FAILED|INVALID/i.test(label)) throw new Error(`Apple upload FAILED for ${item.platform} build ${item.number}. Open App Store Connect → TestFlight → Build Uploads for diagnostics.`);
+              }
+            }
+            if (pending.size===0) break;
+            if (Date.now()>=deadline) {
+              const details = [...pending.keys()].map(x=>`${x}: ${lastStates.get(x)}`).join('; ');
+              throw new Error(`Apple has not confirmed TestFlight builds within 12 minutes: ${details}. Check App Store Connect → TestFlight → Build Uploads. A successful xcodebuild command alone does NOT prove a TestFlight build exists.`);
+            }
+            await new Promise(resolve=>setTimeout(resolve,30000));
+          }
+          console.log('Apple confirmed each requested build on the correct platform.');
+          NODE
+      - name: Remove temporary private key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/root-signing"
