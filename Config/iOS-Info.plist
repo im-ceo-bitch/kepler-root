@@ -28,6 +28,10 @@
 	<string>Face ID защищает административный ключ Spyder Root и подтверждает операции.</string>
 	<key>SpyderRootServerURL</key>
 	<string>$(SPYDER_ROOT_SERVER_URL)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations~ipad</key>
