@@ -5,7 +5,18 @@ import SwiftUI
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
-            RootScene().environmentObject(root)
+            Group {
+                #if os(iOS)
+                if #available(iOS 26.0, *) {
+                    RootMusicWorkspace()
+                } else {
+                    RootScene()
+                }
+                #else
+                RootScene()
+                #endif
+            }
+                .environmentObject(root)
                 #if os(macOS)
                 .frame(minWidth: 760, minHeight: 560)
                 #endif
@@ -19,7 +30,7 @@ import SwiftUI
     }
 }
 
-private struct RootScene: View {
+struct RootScene: View {
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var root: RootStore
     var body: some View {

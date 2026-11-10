@@ -20,3 +20,7 @@ mac_section=project.split('  SpyderRootMac:',1)[1].split('  SpyderRootMacTests:'
 assert 'CODE_SIGN_ENTITLEMENTS: Config/macOS.entitlements' in mac_section
 assert (root/'ci/verify_macos_signature.py').is_file()
 print('macOS sandbox source and target configuration verified.')
+
+# Refuse drift between the pinned, reviewed Blockchain source and Root Engine.
+from verify_engine_snapshot import check as verify_engine_snapshot
+verify_engine_snapshot()
