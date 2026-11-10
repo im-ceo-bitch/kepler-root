@@ -22,7 +22,11 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: '17.0'
-    sources: [App]
+    sources:
+      - path: App
+        excludes:
+          - 'Music/**'
+          - 'RootMusicWorkspace.swift'
     dependencies:
       - package: BIP39MnemonicKit
     settings:
@@ -37,7 +41,11 @@ targets:
     type: application
     platform: macOS
     deploymentTarget: '15.0'
-    sources: [App]
+    sources:
+      - path: App
+        excludes:
+          - 'Music/**'
+          - 'RootMusicWorkspace.swift'
     dependencies:
       - package: BIP39MnemonicKit
     settings:

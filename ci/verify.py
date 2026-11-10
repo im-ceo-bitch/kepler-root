@@ -10,6 +10,15 @@ for p in (root/'App/Assets.xcassets').rglob('Contents.json'):
 assert 'com.spyder.root' in (root/'project.yml').read_text()
 print('Root source, plist files and image assets verified.')
 
+# Music is retired. Do not build the stale module even if its files remain.
+entry = (root / 'App/SpyderRootApp.swift').read_text()
+assert 'RootMusicWorkspace' not in entry
+assert 'RootScene()' in entry
+project_spec = (root / 'project.yml').read_text()
+assert project_spec.count("- 'Music/**'") == 2
+assert project_spec.count("- 'RootMusicWorkspace.swift'") == 2
+print('Root entry and archived Music exclusions verified.')
+
 # Validate both the source entitlement and target association. A true value in
 # the plist alone is not evidence that an exported binary was signed with it.
 mac_entitlements=plistlib.loads((root/'Config/macOS.entitlements').read_bytes())
