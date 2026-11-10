@@ -1,0 +1,97 @@
+name: Spyder Root - Restore Before Music
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'root-rollback-remove-spyder-music.zip'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: spyder-root-unpack
+  cancel-in-progress: false
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Restore original Root and remove only Spyder Music files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYROLLBACK'
+          from pathlib import Path
+          import hashlib
+          import shutil
+          import zipfile
+          import json
+
+          repo = Path.cwd().resolve()
+          archive = repo / 'root-rollback-remove-spyder-music.zip'
+          if not archive.is_file():
+              raise SystemExit('Rollback ZIP not found in repository root')
+          if archive.stat().st_size > 4 * 1024 * 1024:
+              raise SystemExit('Unexpectedly large rollback ZIP')
+
+          expected = {"App/SpyderRootApp.swift": "daf93ca3c9d1a6af12f82b61e08a7dd7e0abfe856474ce23d6041bc01ef9d854", "Config/iOS-Info.plist": "a8f880ee261ff3a0524565a7613419f65fbb659d19191fb8547ec6b19f2eadb9"}
+          expected_deletes = ('App/RootMusicWorkspace.swift', 'docs/SPYDER_MUSIC_IN_ROOT.md')
+          expected_dirs = ('App/Music', 'App/Assets.xcassets/SpyderMusicBadge.imageset')
+
+          with zipfile.ZipFile(archive) as z:
+              names = set(z.namelist())
+              if names != set(expected) | {'ROLLBACK_MANIFEST.json'}:
+                  raise SystemExit('Unexpected files in rollback ZIP')
+              m = json.loads(z.read('ROLLBACK_MANIFEST.json'))
+              if (m.get('restored_sha256') != expected
+                      or tuple(m.get('remove_exact', [])) != expected_deletes
+                      or tuple(m.get('remove_directories', [])) != expected_dirs):
+                  raise SystemExit('Rollback manifest is invalid')
+              restored = {name: z.read(name) for name in expected}
+              for name, data in restored.items():
+                  if hashlib.sha256(data).hexdigest() != expected[name]:
+                      raise SystemExit('Baseline file failed SHA256 verification: ' + name)
+
+          # Validation finishes before any files are written or removed.
+          for rel in list(expected) + list(expected_deletes) + list(expected_dirs):
+              target = repo / rel
+              if not target.resolve().is_relative_to(repo):
+                  raise SystemExit('Unsafe rollback target: ' + rel)
+              if target.is_symlink():
+                  raise SystemExit('Refusing to modify symlink: ' + rel)
+
+          for name, data in restored.items():
+              target = repo / name
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(data)
+              print('Restored:', name)
+          for name in expected_deletes:
+              target = repo / name
+              if target.is_file():
+                  target.unlink()
+                  print('Removed:', name)
+          for name in expected_dirs:
+              target = repo / name
+              if target.is_dir():
+                  shutil.rmtree(target)
+                  print('Removed directory:', name)
+
+          archive.unlink()
+          print('Restored baseline entry point and plist; removed Spyder Music.')
+          PYROLLBACK
+      - name: Commit rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m 'Rollback Spyder Music and restore original Spyder Root'
+            git push origin HEAD:main
+          fi
+          echo 'Spyder Music removed; original Root sources restored.' >> "$GITHUB_STEP_SUMMARY"
