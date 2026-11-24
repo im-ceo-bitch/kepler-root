@@ -111,6 +111,7 @@ private struct RootConsole: View {
     @State private var amount = ""
     @State private var confirmCreate = false
     @State private var confirmStop = false
+    @State private var confirmRestart = false
     @State private var confirmSend = false
     @State private var showAccess = false
     var body: some View {
@@ -145,6 +146,9 @@ private struct RootConsole: View {
         .confirmationDialog("Остановить все четыре валидатора?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Остановить сеть", role: .destructive) { Task { await root.command("/admin/network/stop") } }
         } message: { Text("Кошелёк перестанет получать свежие данные до следующего запуска сети.") }
+        .confirmationDialog("Перезапустить локальную сеть?", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("Перезапустить", role: .destructive) { Task { await root.command("/admin/network/restart") } }
+        } message: { Text("Genesis, ключи и журналы сохраняются. Сеть временно недоступна.") }
         .confirmationDialog("Подписать перевод тестовых SPD?", isPresented: $confirmSend, titleVisibility: .visible) {
             Button("Подписать и отправить") { Task { await root.sendSPD(to: recipient, amount: amount) } }
         } message: { Text("\(amount) SPD → \(recipient)") }
@@ -165,20 +169,21 @@ private struct RootConsole: View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("SPYDER NETWORK").font(.caption.weight(.semibold)).tracking(2)
-                    Text(root.status?.chain != nil && root.connected ? "Сеть отвечает" : "Сеть ожидает подключения")
+                    Text(root.connected && root.status?.consensus?.agreed == true ? "Валидаторы согласованы" : "Сеть не подтверждена")
                         .font(.system(.largeTitle, design: .rounded, weight: .bold))
                     Text("Четыре валидатора · один Mac · тестовые SPD").foregroundStyle(.secondary)
                 }.padding(.vertical, 16)
             }
             Section("Состояние") {
-                LabeledContent("Сертифицированный блок", value: root.status?.chain.map { String($0.height) } ?? "—")
+                LabeledContent("Последний общий блок", value: root.status?.consensus?.common_height.map { String($0) } ?? "—")
+                LabeledContent("Сверка 4 нод", value: root.status?.consensus?.label ?? "Обнови службу Root")
                 LabeledContent("Процессы валидаторов", value: "\(root.status?.validators.filter(\.running).count ?? 0) / 4")
                 LabeledContent("Шлюз", value: root.status?.gateway_running == true ? "Запущен" : "Остановлен")
                 LabeledContent("Свободно на сервере", value: root.status.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0.free_bytes), countStyle: .file) } ?? "—")
                 if let date = root.lastRefresh { LabeledContent("Обновлено", value: date.formatted(date: .omitted, time: .standard)) }
             }
             if let notice = root.notice { Section { Text(notice).foregroundStyle(.secondary) } }
-            Section { Text("Запущенный процесс ещё не означает, что валидатор участвует в консенсусе. Высота показывает состояние сертифицированного RPC.").font(.footnote).foregroundStyle(.secondary) }
+            Section { Text("Запущенный процесс ещё не означает, что валидатор участвует в консенсусе. Сверка показывает общий блок четырёх локальных RPC, но не доказывает безопасность публичной сети.").font(.footnote).foregroundStyle(.secondary) }
         }.formStyle(.grouped)
     }
     private var network: some View {
@@ -192,6 +197,7 @@ private struct RootConsole: View {
                 }
                 Section("Управление") {
                     Button("Запустить / восстановить процессы") { Task { await root.command("/admin/network/start") } }
+                    Button("Перезапустить сеть") { confirmRestart = true }
                     Button("Остановить сеть", role: .destructive) { confirmStop = true }
                 }.disabled(!root.connected || root.busy)
                 Section { Text("Дополнительная эмиссия и изменение состава валидаторов текущим протоколом не поддерживаются.").foregroundStyle(.secondary) }
@@ -220,14 +226,14 @@ private struct RootConsole: View {
                     Text(pending.id).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     Text("Следующая отправка станет доступна после подтверждения или безопасного истечения срока.").foregroundStyle(.secondary)
                     Button("Повторить доставку той же транзакции") { Task { await root.command("/admin/treasury/retry") } }
-                        .disabled(!root.connected || root.busy)
+                        .disabled(!root.connected || root.busy || root.status?.consensus?.agreed != true)
                 }
             } else {
                 Section("Перевод тестовых SPD") {
                     TextField("Адрес spider1…", text: $recipient)
                     TextField("Сумма SPD", text: $amount)
                     Button("Проверить и подписать") { confirmSend = true }
-                        .disabled(!root.connected || root.status?.chain == nil || root.busy || recipient.isEmpty || amount.isEmpty)
+                        .disabled(!root.connected || root.status?.chain == nil || root.status?.consensus?.agreed != true || root.busy || recipient.isEmpty || amount.isEmpty)
                 }
             }
         }.formStyle(.grouped)
@@ -240,6 +246,9 @@ private struct RootConsole: View {
                         Image(systemName: "server.rack")
                         VStack(alignment: .leading) {
                             Text("Валидатор \(validator.id + 1)").font(.headline)
+                            if let node = root.status?.consensus?.nodes.first(where: { $0.id == validator.id }) {
+                                Text("RPC: \(node.state == "responding" ? "отвечает" : node.state == "mismatch" ? "расхождение" : "недоступен") · блок \(node.height.map { String($0) } ?? "—")").font(.caption).foregroundStyle(.secondary)
+                            }
                             if let keys = root.status?.manifest?.validator_keys, keys.indices.contains(validator.id) {
                                 Text(String(keys[validator.id].prefix(16)) + "…").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                             }

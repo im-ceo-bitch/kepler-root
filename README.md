@@ -102,3 +102,36 @@ Relevant platform documentation:
 - https://developer.apple.com/help/account/certificates/cloud-managed-certificates
 - https://docs.github.com/en/actions/reference/runners/github-hosted-runners
 - https://developers.cloudflare.com/tunnel/
+
+## Local testnet update — 2026-11-24
+
+Root now reads the four validator certified RPC endpoints directly, comparing the
+highest shared block, its transaction commitment and state root. The UI displays
+individual heights and common height; missing or mismatched evidence blocks new
+Root treasury submissions. A pending treasury transfer is cleared only after
+matching receipts and inclusion on all four validators, or a consistent expiry
+with unchanged nonce. This checks local certified responses, not independent
+cryptographic verification of all consensus certificates. The existing Wallet
+Gateway still reads one validator; this update does not change Wallet or Pay.
+
+**Mac steps:** after the repository ZIP installer completes, download the new
+source to the Mac and run `bash Node/testnet-mac.sh`. This builds the Rust engine,
+creates an isolated acceptance network under `~/Library/Application Support/SpyderRoot/acceptance`,
+checks two signed transfers before/after restart, and writes `acceptance.json`.
+It does not change the operational treasury, owner key or genesis. Keep logs and
+private keys local; share only the report and sanitized logs. If any gate fails,
+do not proceed to real assets. Then run `bash Node/install-mac.sh PUBLIC_OWNER_KEY`
+using the public owner key already shown in Root. The new server runtime must be
+installed separately from the TestFlight app; updating the app alone is insufficient.
+Existing configured genesis is preserved; no additional minting or reset is allowed.
+
+On macOS Root connect to `http://127.0.0.1:29100`, create Devnet only if no network
+exists, choose a test allocation (default 1,000,000 SPD), start and wait for four
+matching nodes. Confirm that a test transfer appears in the audit as finalized
+before trying the next one. Restart uses the existing signer keys and WALs.
+For iPhone access the previously documented HTTPS tunnel setup is still necessary;
+never expose the localhost validator ports directly. This update does not launch
+public testnet/Mainnet or issue any real-value assets.
+
+Local delivery checks: Python unit/model gates and Swift parser, not macOS Xcode
+build, Rust native acceptance, actual Mac installation or TestFlight delivery.

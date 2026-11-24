@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "upstream": "kepler-blockchain-main.zip (supplied 2026-11-10)",
+  "upstream": "kepler-blockchain-main.zip plus spider-chain-testnet-source.zip (2026-11-24); original engine snapshot preserved",
   "chain_version": "0.5.2",
   "note": "Exact-source parity digest only; not a signed upstream attestation or mainnet approval. Update after reviewing upstream changes.",
   "files": {
@@ -8,6 +8,7 @@
     "Cargo.toml": "c1f3178f15eeee5c1b9a7e89fa7c0197e7651693e3fbd33bbbe07418404a0b75",
     "README.md": "45136cae59ea22a636cdd7cc2c7279ff0cd1bfdcc89ea172d81d238f0e518b95",
     "docs/BLOCK_01_SHA256.txt": "f1b38401482d88b687af8723bfc9846c48e53914e817efa955a6d6d6832c8b62",
+    "docs/TESTNET_RELEASE_GATES_20261124.md": "14f501ae2906a6b874f857e9b2af070af2ca153b40f8dceb1d09f2f604dea5ff",
     "gateway/block3_wallet_smoke.py": "fafdf633622af0de87de66e66a22ecd03b57a260aa2b252fa1cddbff62a0fa41",
     "gateway/requirements-ci.txt": "efc4e171b10e577a9126c7dd340d145798d6e43b2da8b3554aaa1468df39744e",
     "gateway/spider_mtls_relay.py": "e7408a49d28b3b4e6d99d92564cbd2d69679d095f09bdffc71224b514c4b78eb",
@@ -66,6 +67,12 @@
     "src/storage.rs": "5b02ef011ed1e530cc86ec8b8f09ee58bfd85d98dbc7335f379f2e66b7ced4c9",
     "src/tx.rs": "6c581de5acb3a3146a06dceb7dfae8c66879c3bc7ceb1854a7bea01832a061f3",
     "test-vectors/transfer-v1.json": "4c55642726d1cea71fabce2ae8390e31f2d2235450920243b98411f399e7d218",
+    "testnet/README.md": "fb16c24abf793816e50adbbc27c81bb0c294a01e72dda993dbaf9cac41f743c2",
+    "testnet/acceptance.py": "a2d33f915803a2fe33e3b483b43257120e035aabf31a132b3c5c0882d6d320c2",
+    "testnet/local_testnet.py": "18088a15e7f68cb9fcea7eb0b1027bdc4638a7f69c0fe6bb7faf9b6f4958b350",
+    "testnet/tests/test_acceptance.py": "71bae0961f1e8a30abedc0d5f62b430a6cd0855de48da6b4f21b0cb2cf0bcee5",
+    "testnet/tests/test_local_testnet.py": "d952b8ffb7791097af9d3da7fb9be417dd3321afa2a41fb772257919fb988b6b",
+    "testnet/verify.sh": "21208269a418242ea73fbb296a5645f54d129939e4ad50e8459ae6d2e1a628fd",
     "tests/bft_full_round_process_v050.rs": "2e78beb1f22cd92d5dd8208eafc29f204807411626b32b29130ad1a7b23d8b58",
     "tests/bft_liveness_gate_v051.rs": "d83c7fa7fab6e75bd7df83b27f2b8e7030c81ace51724c8c2b1e3b4aeb078f34",
     "tests/bft_native_certified_process.rs": "d74e043d4806998d9920e19726ea8b2dbea15dab803165402798dea78f04a1a7",

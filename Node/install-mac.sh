@@ -24,11 +24,12 @@ chmod 700 "$DEST" "$DEST/logs"
 # Check owner compatibility before changing the running service.
 "$DEST/venv/bin/python" "$SOURCE/Node/service.py" --home "$DEST/data" --engine "$DEST/runtime/Engine" --owner-public-key "$OWNER_KEY" --init-only
 if [[ -f "$SERVICE_PLIST" ]]; then launchctl bootout "gui/$(id -u)" "$SERVICE_PLIST" 2>/dev/null || true; fi
-mkdir -p "$DEST/runtime/Engine/target/release" "$DEST/runtime/Engine/gateway" "$DEST/runtime/Node"
+mkdir -p "$DEST/runtime/Engine/target/release" "$DEST/runtime/Engine/gateway" "$DEST/runtime/Engine/testnet" "$DEST/runtime/Node"
 cp "$SOURCE/Engine/target/release/spider-validator" "$DEST/runtime/Engine/target/release/"
 cp "$SOURCE/Engine/target/release/spider-root-validate" "$DEST/runtime/Engine/target/release/"
 cp "$SOURCE/Engine/gateway/spider_wallet_gateway.py" "$DEST/runtime/Engine/gateway/"
-cp "$SOURCE/Node/service.py" "$DEST/runtime/Node/"
+cp "$SOURCE/Engine/testnet/local_testnet.py" "$DEST/runtime/Engine/testnet/"
+cp "$SOURCE/Node/service.py" "$SOURCE/Node/consensus.py" "$DEST/runtime/Node/"
 export ROOT_INSTALL_DEST="$DEST" ROOT_INSTALL_PLIST="$SERVICE_PLIST"
 "$PYTHON_BIN" - <<'PY'
 import os,plistlib

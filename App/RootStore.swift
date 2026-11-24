@@ -76,7 +76,7 @@ import CryptoKit
                 let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
                 if let account = treasury.account {
                     guard account.address == treasuryAddress,
-                          snapshot.chain == nil || account.height <= snapshot.chain!.height else {
+                          account.height >= (snapshot.consensus?.common_height ?? 0) else {
                         throw RootFailure.message("Казначейский счёт не соответствует выбранной сети.")
                     }
                 }
@@ -108,12 +108,12 @@ import CryptoKit
             }
             let latest: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
             try RootNetworkTrust.verify(latest, serverID: serverID, treasuryAddress: treasuryAddress)
-            guard latest.pending == nil, let chain = latest.chain, latest.manifest?.treasury == treasuryAddress else {
+            guard latest.pending == nil, latest.consensus?.agreed == true, let chain = latest.chain, latest.manifest?.treasury == treasuryAddress else {
                 throw RootFailure.message("Сеть недоступна, есть ожидающая транзакция или ключ не совпадает с казначейством.")
             }
             let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
             guard let account = treasury.account, account.address == treasuryAddress,
-                  account.height <= chain.height else {
+                  account.height >= (latest.consensus?.common_height ?? 0) else {
                 throw RootFailure.message("Нет подтверждённого баланса нужного казначейства.")
             }
             let (required, overflow) = units.addingReportingOverflow(SpiderDevnetSigner.baseGas * SpiderDevnetSigner.defaultGasPrice)
@@ -121,7 +121,7 @@ import CryptoKit
             let signingKey = try SpiderProtocolV1.devnetSigningKey(mnemonic: RootVault.read())
             guard sessionEpoch == epoch else { return }
             let payload = try SpiderDevnetSigner.makeSPDTransfer(from: treasuryAddress, to: destination,
-                amountAtomic: units, nonce: account.nonce, certifiedHeight: chain.height)
+                amountAtomic: units, nonce: account.nonce, certifiedHeight: max(chain.height, account.height))
             let signed = try SpiderDevnetSigner.sign(payload, privateKey: signingKey)
             let receipt: RootAck = try await api.request(path: "/admin/treasury/transfer", method: "POST",
                 body: JSONEncoder().encode(signed), key: key, serverID: serverID)

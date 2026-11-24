@@ -9,7 +9,22 @@ struct RootManifest: Decodable {
 struct RootChain: Decodable { let height: UInt64; let genesis_hash: String; let chain_id: String; let finality: String }
 struct RootValidator: Decodable, Identifiable { let id: Int; let running: Bool }
 struct RootPending: Decodable { let id: String; let sender: String; let nonce: UInt64; let expiry_height: UInt64 }
+struct RootConsensus: Decodable {
+    struct Node: Decodable, Identifiable { let id: Int; let height: UInt64?; let state: String }
+    let state: String; let common_height: UInt64?; let block_hash: String?; let nodes: [Node]
+    var agreed: Bool { state == "agreed" && nodes.count == 4 && Set(nodes.map(\.id)) == Set(0..<4) && nodes.allSatisfy { $0.state == "responding" && $0.height != nil } && (common_height ?? 0) > 0 && block_hash?.count == 64 }
+    var label: String {
+        switch state {
+        case "agreed": return agreed ? "4/4 совпадают" : "Некорректные данные"
+        case "mismatch": return "Расхождение — переводы заблокированы"
+        case "waiting": return "Ожидание первого блока"
+        case "unconfigured": return "Сеть не создана"
+        default: return "Недостаточно данных"
+        }
+    }
+}
 struct RootStatus: Decodable {
+    let consensus: RootConsensus?
     let pending: RootPending?
     let server_id: String; let configured: Bool; let manifest: RootManifest?; let chain: RootChain?
     let validators: [RootValidator]; let gateway_running: Bool; let desired_running: Bool; let free_bytes: UInt64

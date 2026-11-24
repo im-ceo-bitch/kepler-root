@@ -41,7 +41,7 @@ class ServiceTests(unittest.TestCase):
   spec=importlib.util.spec_from_file_location('gateway',ROOT/'Engine/gateway/spider_wallet_gateway.py');gateway=importlib.util.module_from_spec(spec);spec.loader.exec_module(gateway)
   self.gateway=gateway;address=gateway.pubkey_address(bytes.fromhex(public(self.key)))
   def validator_run(args,**kwargs):
-   value=json.loads(kwargs['input']);return SimpleNamespace(stdout=encoded({'genesis_hash':'a'*64,'validators':{'chain_id':'spider-devnet-1','genesis_hash':'a'*64,'members':value['members']}}))
+   value=json.loads(kwargs['input']);digest=self.root.canonical_genesis(value['genesis']);return SimpleNamespace(stdout=encoded({'genesis_hash':digest,'validators':{'chain_id':'spider-devnet-1','genesis_hash':digest,'members':value['members']}}))
   with patch.object(Path,'is_file',return_value=True),patch('service.subprocess.run',side_effect=validator_run):
    return self.root.configure({'treasury':address,'supply_spd':'1000000'})
  def test_network_creation_is_one_time_and_preserves_four_distinct_keys(self):
@@ -55,6 +55,16 @@ class ServiceTests(unittest.TestCase):
   before=(self.root.network/'manifest.json').read_bytes()
   with self.assertRaises(Rejected):self.root.configure({'treasury':'x','supply_spd':'1'})
   self.assertEqual(before,(self.root.network/'manifest.json').read_bytes())
+ def test_startup_checks_genesis_keys_and_ports(self):
+  self.create();self.assertEqual(self.root.validate_network()['network'],'DEVNET')
+  p=self.root.network/'validator-0.json';original=p.read_bytes();cfg=json.loads(original)
+  for field,value in [('listen','0.0.0.0:27000'),('key_hex','0'*64),('directory','/tmp/other')]:
+   changed=dict(cfg);changed[field]=value;p.write_bytes(encoded(changed))
+   with self.assertRaises(Rejected) as e:self.root.validate_network()
+   self.assertEqual(e.exception.code,'local_network_integrity_check_failed')
+  p.write_bytes(original);p.chmod(0o644)
+  with self.assertRaises(Rejected):self.root.validate_network()
+  p.chmod(0o600);self.assertEqual(self.root.validate_network()['network'],'DEVNET')
  def test_initial_supply_bounds_and_runtime_validation_fail_closed(self):
   for bad in ['0','-1','1.5','10000000000','nan']:
    with self.assertRaises(Rejected):self.root.configure({'treasury':'spider1'+'q'*38,'supply_spd':bad})
@@ -81,7 +91,6 @@ class ServiceTests(unittest.TestCase):
    with self.assertRaises(HTTPError) as e:urlopen(Request(base+'/admin/status',headers=h))
    self.assertEqual(e.exception.code,409)
   finally:server.shutdown();server.server_close();thread.join()
-if __name__=='__main__':unittest.main()
 
 class TreasuryPendingTests(unittest.TestCase):
  setUp=ServiceTests.setUp
@@ -97,9 +106,15 @@ class TreasuryPendingTests(unittest.TestCase):
    text=payload[field].encode();data+=len(text).to_bytes(4,'big')+text
   for field in fields[4:]:data+=payload[field].to_bytes(8,'big')
   return {'payload':payload,'public_key':public(self.key),'signature':self.key.sign(data).hex()}
+ def test_no_new_pending_when_four_node_agreement_missing(self):
+  self.create();first=self.signed()
+  with patch.object(self.root,'consensus',return_value={'state':'mismatch'}),patch('service.urlopen') as remote:
+   with self.assertRaises(Rejected) as e:self.root.transfer(first)
+   self.assertEqual(e.exception.code,'four_validator_agreement_required');remote.assert_not_called()
+  self.assertIsNone(self.root.db.execute('SELECT * FROM pending').fetchone())
  def test_lost_gateway_response_keeps_signed_payload_and_blocks_new_nonce_use(self):
   self.create();first=self.signed();second=self.signed()
-  with patch.object(self.root,'rpc',return_value=None),patch('service.urlopen',side_effect=OSError()):
+  with patch.object(self.root,'consensus',return_value={'state':'agreed','common_height':2}),patch('service.read_all',return_value=[None]*4),patch('service.urlopen',side_effect=OSError()):
    with self.assertRaises(Rejected):self.root.transfer(first)
    row=self.root.db.execute('SELECT payload FROM pending').fetchone();self.assertIsNotNone(row)
    stored=json.loads(row[0]);self.assertEqual(stored['signed'],first)
@@ -107,9 +122,11 @@ class TreasuryPendingTests(unittest.TestCase):
    self.assertEqual(e.exception.code,'pending_transfer_exists')
  def test_finality_clears_pending_but_queued_status_does_not(self):
   self.create();first=self.signed()
-  with patch.object(self.root,'rpc',return_value=None),patch('service.urlopen',side_effect=OSError()):
+  with patch.object(self.root,'consensus',return_value={'state':'agreed','common_height':2}),patch('service.read_all',return_value=[None]*4),patch('service.urlopen',side_effect=OSError()):
    with self.assertRaises(Rejected):self.root.transfer(first)
-  with patch.object(self.root,'rpc',return_value={'finalized':False}):self.assertIsNotNone(self.root.pending_state())
-  with patch.object(self.root,'rpc',return_value={'finalized':True,'height':2}):self.assertIsNone(self.root.pending_state())
+  with patch.object(self.root,'consensus',return_value={'state':'agreed','common_height':2}),patch('service.read_all',return_value=[None]*4):self.assertIsNotNone(self.root.pending_state())
+  with patch('service.receipt_state',return_value='finalized'):self.assertIsNone(self.root.pending_state())
   row=self.root.db.execute('SELECT result FROM audit ORDER BY id DESC LIMIT 1').fetchone()
   self.assertEqual(row[0],'finalized')
+
+if __name__=='__main__':unittest.main()
