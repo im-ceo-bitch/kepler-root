@@ -1,0 +1,41 @@
+import Foundation
+
+/// Presentation/operation policy. Never equate a running process with finalized consensus.
+enum RootOperations {
+    enum Health: Equatable {
+        case disconnected, unconfigured, stopped, degraded, waiting, mismatch, ready
+        var title: String {
+            switch self {
+            case .disconnected: return "Нет связи с Root"
+            case .unconfigured: return "Devnet не создана"
+            case .stopped: return "Сеть остановлена"
+            case .degraded: return "Сеть требует внимания"
+            case .waiting: return "Ожидаем согласования"
+            case .mismatch: return "Расхождение валидаторов"
+            case .ready: return "Сеть согласована"
+            }
+        }
+    }
+    static func health(connected: Bool, configured: Bool, running: Int, gateway: Bool,
+                       desired: Bool, consensus: String?, agreed: Bool) -> Health {
+        guard connected else { return .disconnected }
+        guard configured else { return .unconfigured }
+        if consensus == "mismatch" { return .mismatch }
+        if running == 0 && !gateway && !desired { return .stopped }
+        guard running == 4 && gateway else { return .degraded }
+        return agreed ? .ready : .waiting
+    }
+    static func canDistribute(health: Health, busy: Bool, hasChain: Bool,
+                              hasPending: Bool, hasBalance: Bool) -> Bool {
+        health == .ready && !busy && hasChain && !hasPending && hasBalance
+    }
+    static func validSupply(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+              value.first != "0", let number = UInt64(value) else { return false }
+        return number <= 9_999_999_999
+    }
+    static func total(amount: UInt64, fee: UInt64) -> UInt64? {
+        let (sum, overflow) = amount.addingReportingOverflow(fee)
+        return amount > 0 && !overflow ? sum : nil
+    }
+}

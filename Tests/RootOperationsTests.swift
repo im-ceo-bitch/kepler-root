@@ -1,0 +1,36 @@
+import XCTest
+@testable import SpyderRoot
+
+final class RootOperationsTests: XCTestCase {
+    func testHealthDoesNotConfuseProcessCountWithAgreement() {
+        func health(_ state: String?, _ agreed: Bool, running: Int = 4, gateway: Bool = true,
+                    connected: Bool = true, configured: Bool = true, desired: Bool = true) -> RootOperations.Health {
+            RootOperations.health(connected: connected, configured: configured, running: running, gateway: gateway,
+                                  desired: desired, consensus: state, agreed: agreed)
+        }
+        XCTAssertEqual(health("unavailable", false), .waiting)
+        XCTAssertEqual(health("agreed", false), .waiting)
+        XCTAssertEqual(health("agreed", true), .ready)
+        XCTAssertEqual(health("mismatch", false), .mismatch)
+        XCTAssertEqual(health("agreed", true, running: 3), .degraded)
+        XCTAssertEqual(health("agreed", true, gateway: false), .degraded)
+        XCTAssertEqual(health("agreed", true, connected: false), .disconnected)
+        XCTAssertEqual(health(nil, false, configured: false), .unconfigured)
+        XCTAssertEqual(health(nil, false, running: 0, gateway: false, desired: false), .stopped)
+    }
+    func testDistributionRequiresAllGates() {
+        for state in [RootOperations.Health.disconnected, .unconfigured, .stopped, .degraded, .waiting, .mismatch, .ready] {
+            for flags in 0..<16 {
+                let busy = flags & 1 != 0, chain = flags & 2 != 0, pending = flags & 4 != 0, balance = flags & 8 != 0
+                XCTAssertEqual(RootOperations.canDistribute(health: state, busy: busy, hasChain: chain, hasPending: pending, hasBalance: balance), state == .ready && flags == 10)
+            }
+        }
+    }
+    func testAmountAndSupplyBoundaries() {
+        for s in ["0", "01", "", "1.5", "-1", "10000000000", " 1", "١"] { XCTAssertFalse(RootOperations.validSupply(s)) }
+        for s in ["1", "1000000", "9999999999"] { XCTAssertTrue(RootOperations.validSupply(s)) }
+        XCTAssertNil(RootOperations.total(amount: 0, fee: 1))
+        XCTAssertNil(RootOperations.total(amount: UInt64.max, fee: 1))
+        XCTAssertEqual(RootOperations.total(amount: 100, fee: 1), 101)
+    }
+}

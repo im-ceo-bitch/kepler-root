@@ -16,10 +16,12 @@ import CryptoKit
     @Published var account: RootAccount?
     @Published var access: RootWalletAccess?
     @Published var lastRefresh: Date?
+    @Published var balanceNotice: String?
+    @Published private(set) var refreshing = false
     private var key: Curve25519.Signing.PrivateKey?
     private var api: RootAPI?
     private var serverID = ""
-    private var refreshInProgress = false
+    private var refreshEpoch: Int?
     private var epoch = 0
     init() {
         let bundled = Bundle.main.object(forInfoDictionaryKey: "SpyderRootServerURL") as? String ?? ""
@@ -40,16 +42,19 @@ import CryptoKit
             guard epoch == sessionEpoch else { return }
             key = resolvedKey; publicKey = RootIdentity.publicKey(resolvedKey); treasuryAddress = treasury
             hasIdentity = true; unlocked = true
-            if !endpoint.isEmpty { await connect() }
+            if !endpoint.isEmpty { await connect(); await refresh() }
         } catch { self.error = error.localizedDescription }
     }
     func lock() {
         epoch += 1; key = nil; api = nil; unlocked = false; connected = false
         access = nil; account = nil; status = nil; audit = []; serverID = ""
+        lastRefresh = nil; notice = nil; balanceNotice = nil; error = nil; refreshing = false; refreshEpoch = nil
     }
     func connect() async {
         epoch += 1
         api = nil; connected = false; access = nil
+        status = nil; account = nil; audit = []; lastRefresh = nil; notice = nil; balanceNotice = nil
+        serverID = ""; refreshing = false; refreshEpoch = nil
         let sessionEpoch = epoch
         do {
             guard let key else { return }
@@ -64,41 +69,56 @@ import CryptoKit
         } catch { if epoch == sessionEpoch { connected = false; self.error = error.localizedDescription } }
     }
     func refresh() async {
-        guard !refreshInProgress, let api, let key else { return }
-        refreshInProgress = true; let sessionEpoch = epoch
-        defer { refreshInProgress = false }
+        guard refreshEpoch == nil, let api, let key else { return }
+        let sessionEpoch = epoch
+        refreshEpoch = sessionEpoch; refreshing = true
+        defer { if refreshEpoch == sessionEpoch { refreshEpoch = nil; refreshing = false } }
         do {
             let snapshot: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
-            try RootNetworkTrust.verify(snapshot, serverID: serverID, treasuryAddress: treasuryAddress)
-            let history: RootAudit = try await api.request(path: "/admin/audit", key: key, serverID: serverID)
-            var balance: RootAccount?
-            if snapshot.configured {
-                let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
-                if let account = treasury.account {
-                    guard account.address == treasuryAddress,
-                          account.height >= (snapshot.consensus?.common_height ?? 0) else {
-                        throw RootFailure.message("Казначейский счёт не соответствует выбранной сети.")
-                    }
-                }
-                balance = treasury.account
-            }
             guard epoch == sessionEpoch else { return }
-            status = snapshot; audit = history.entries; account = balance; connected = true; lastRefresh = Date()
-        } catch { if epoch == sessionEpoch { connected = false; notice = "Нет свежих данных: " + error.localizedDescription } }
+            try RootNetworkTrust.verify(snapshot, serverID: serverID, treasuryAddress: treasuryAddress)
+            // Publish the network result even if the independent treasury/audit routes fail.
+            if status?.manifest?.genesis_hash != snapshot.manifest?.genesis_hash || snapshot.consensus?.agreed != true { account = nil }
+            status = snapshot; connected = true; lastRefresh = Date()
+            balanceNotice = snapshot.configured ? "Получаем баланс…" : nil
+            if snapshot.configured && snapshot.consensus?.agreed == true && snapshot.chain != nil {
+                do {
+                    let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
+                    guard epoch == sessionEpoch else { return }
+                    if let value = treasury.account, value.address == treasuryAddress,
+                       value.height >= (snapshot.consensus?.common_height ?? 0) {
+                        account = value; balanceNotice = nil
+                    } else { account = nil; balanceNotice = "Баланс не подтверждён текущим RPC." }
+                } catch { if epoch == sessionEpoch { account = nil; balanceNotice = "Не удалось получить баланс. Повтори обновление." } }
+            } else { account = nil; if snapshot.configured { balanceNotice = "Баланс доступен после согласования сети." } }
+            guard epoch == sessionEpoch else { return }
+            if let history: RootAudit = try? await api.request(path: "/admin/audit", key: key, serverID: serverID) {
+                guard epoch == sessionEpoch else { return }
+                audit = history.entries
+            } else if epoch == sessionEpoch { audit = [] }
+        } catch { if epoch == sessionEpoch { connected = false; account = nil; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
     }
     func command(_ path: String, payload: [String: String] = [:]) async {
-        guard !busy, let api, let key else { return }
+        guard !busy, connected, let api, let key else { return }
+        guard !refreshing else { self.error = "Дождись завершения обновления и повтори действие."; return }
         busy = true; let sessionEpoch = epoch; defer { busy = false }
         do {
             let body = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
             let response: RootAck = try await api.request(path: path, method: "POST", body: body, key: key, serverID: serverID)
             guard epoch == sessionEpoch else { return }
-            notice = response.status == "starting" ? "Запуск запрошен. Подтверждение сети появится после подключения узлов." : "Операция выполнена: " + response.status
+            switch response.status {
+            case "starting": notice = "Запуск запрошен. Дождись согласования блоков."
+            case "stopped": notice = "Процессы остановлены."
+            case "created": notice = "Devnet создана. Теперь запусти сеть."
+            case "queued_not_finalized": notice = "Повторно доставлена та же транзакция. Финализация ещё не подтверждена."
+            default: notice = "Ответ сервера: " + response.status
+            }
             await refresh()
         } catch { if epoch == sessionEpoch { self.error = error.localizedDescription } }
     }
-    func sendSPD(to recipient: String, amount: String) async {
-        guard !busy, let api, let key else { return }
+    func sendSPD(to recipient: String, amount: String, expectedGenesis: String) async {
+        guard !busy, connected, let api, let key else { return }
+        guard !refreshing else { self.error = "Дождись завершения обновления и повтори действие."; return }
         busy = true; let sessionEpoch = epoch; defer { busy = false }
         do {
             let destination = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -107,11 +127,15 @@ import CryptoKit
                 throw RootFailure.message("Проверь адрес получателя и сумму SPD.")
             }
             let latest: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
+            guard epoch == sessionEpoch else { return }
             try RootNetworkTrust.verify(latest, serverID: serverID, treasuryAddress: treasuryAddress)
-            guard latest.pending == nil, latest.consensus?.agreed == true, let chain = latest.chain, latest.manifest?.treasury == treasuryAddress else {
+            guard latest.pending == nil, latest.consensus?.agreed == true, let chain = latest.chain,
+                  latest.manifest?.genesis_hash == expectedGenesis, latest.manifest?.treasury == treasuryAddress,
+                  latest.validators.filter(\.running).count == 4, latest.gateway_running else {
                 throw RootFailure.message("Сеть недоступна, есть ожидающая транзакция или ключ не совпадает с казначейством.")
             }
             let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
+            guard epoch == sessionEpoch else { return }
             guard let account = treasury.account, account.address == treasuryAddress,
                   account.height >= (latest.consensus?.common_height ?? 0) else {
                 throw RootFailure.message("Нет подтверждённого баланса нужного казначейства.")
@@ -131,15 +155,17 @@ import CryptoKit
             }
             notice = "Перевод поставлен в очередь. Ожидаем подтверждения блокчейна."
             await refresh()
-        } catch { if sessionEpoch == epoch { self.error = error.localizedDescription }; await refresh() }
+        } catch { if sessionEpoch == epoch { self.error = error.localizedDescription; await refresh() } }
     }
     func revealWalletAccess() async {
-        guard let api, let key else { return }; let sessionEpoch = epoch
+        guard connected, !busy, let api, let key else { return }; let sessionEpoch = epoch
+        busy = true; defer { busy = false }
         do {
             // Separate local presence check before exposing the devnet gateway credential.
             _ = try RootVault.read()
+            guard epoch == sessionEpoch else { return }
             let result: RootWalletAccess = try await api.request(path: "/admin/wallet-access", method: "POST", body: Data("{}".utf8), key: key, serverID: serverID)
             guard epoch == sessionEpoch else { return }; access = result
-        } catch { self.error = error.localizedDescription }
+        } catch { if epoch == sessionEpoch { self.error = error.localizedDescription } }
     }
 }
