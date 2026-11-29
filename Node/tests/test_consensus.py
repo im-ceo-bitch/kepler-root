@@ -2,7 +2,7 @@ import sys, unittest, hashlib, json
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from consensus import snapshot, receipt_state, FINALITY, CHAIN
+from consensus import snapshot, receipt_state, FINALITY, CHAIN, RpcResult, read_node_detailed
 
 G='a'*64
 H='b'*64
@@ -25,8 +25,31 @@ class ConsensusTests(unittest.TestCase):
     def test_four_matching_nodes_at_common_height(self):
         result=self.health([status(3),status(),status(),status(4)],[block()]*4)
         self.assertEqual((result['state'],result['common_height'],result['block_hash']),('agreed',2,H))
+    def test_large_height_skew_blocks_treasury_despite_common_prefix(self):
+        result=self.health([status(10414),status(2),status(10414),status(10413)],[block()]*4)
+        self.assertEqual(result['state'],'catching_up')
+        self.assertEqual(result['common_height'],2)
+        self.assertEqual(result['height_skew'],10412)
+        self.assertEqual(result['block_hash'],H)
     def test_missing_node_does_not_confirm(self):
         self.assertEqual(self.health([status()]*3+[None],[block()]*4)['state'],'unavailable')
+    def test_detailed_rpc_failure_preserves_fail_closed(self):
+        fail=RpcResult(None,'connection_refused',7)
+        result=self.health([fail,fail,RpcResult(status(),None,620,200),RpcResult(status(),None,1200,200)],[])
+        self.assertEqual(result['state'],'unavailable')
+        self.assertEqual(result['nodes'][0]['status_rpc']['error'],'connection_refused')
+        self.assertEqual(result['nodes'][3]['status_rpc']['elapsed_ms'],1200)
+    def test_detailed_block_error_does_not_confirm(self):
+        result=self.health([status()]*4,[RpcResult(block(),None,10,200)]*3+[RpcResult(None,'timeout',1500)])
+        self.assertEqual(result['state'],'unavailable')
+        self.assertEqual(result['nodes'][3]['block_rpc']['error'],'timeout')
+    def test_rpc_refused_is_distinguished(self):
+        with patch('consensus.http.client.HTTPConnection') as conn:
+            conn.return_value.request.side_effect=ConnectionRefusedError()
+            result=read_node_detailed(28982,'/v1/status')
+            self.assertEqual(result.error,'connection_refused')
+            self.assertIsNone(result.data)
+            conn.return_value.close.assert_called_once()
     def test_wrong_genesis_blocks_agreement(self):
         self.assertEqual(self.health([status()]*3+[status(genesis='e'*64)],[block()]*4)['state'],'mismatch')
     def test_diverging_block_blocks_agreement(self):

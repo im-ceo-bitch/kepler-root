@@ -33,6 +33,7 @@ ADDR = re.compile(r"^spider1[023456789acdefghjklmnpqrstuvwxyz]{20,90}$")
 ACCOUNT = re.compile(r"^/v1/accounts/(spider1[023456789acdefghjklmnpqrstuvwxyz]{20,90})(/transactions(/[1-9][0-9]*)?)?$")
 TX_STATUS = re.compile(r"^/v1/transactions/([a-f0-9]{64})/status$")
 BLOCK = re.compile(r"^/v1/blocks/([1-9][0-9]*)$")
+NOTIFICATION_PATHS = frozenset(("/v1/notifications/register", "/v1/notifications/unregister"))
 READ_PATHS = frozenset(("/v1/status", "/v1/assets", "/v1/fees"))
 FIELDS = ("chain_id", "sender", "recipient", "asset_id", "amount", "nonce", "gas_limit", "max_fee_per_gas", "expiry_height")
 UINT64_MAX = 2**64 - 1
@@ -141,7 +142,11 @@ class DurableQueue:
             if self.conn.execute("SELECT COUNT(*) FROM signed_pending").fetchone()[0] >= MAX_ROWS:
                 if self.conn.execute("SELECT 1 FROM signed_pending WHERE id=?", (txid,)).fetchone() is None:
                     raise ValueError("durable queue capacity reached")
-            self.conn.execute("INSERT OR IGNORE INTO signed_pending(id,body,created) VALUES(?,?,?)", (txid, body, int(time.time())))
+            return self.conn.execute("INSERT OR IGNORE INTO signed_pending(id,body,created) VALUES(?,?,?)", (txid, body, int(time.time()))).rowcount == 1
+
+    def contains(self, txid: str):
+        with self.lock:
+            return self.conn.execute("SELECT 1 FROM signed_pending WHERE id=?", (txid,)).fetchone() is not None
 
     def remove(self, txid: str):
         with self.lock:
@@ -180,6 +185,7 @@ class State:
         self.posts = deque()
         self.stop = threading.Event()
         self.replay_cursor = ""
+        self.submission_lock = threading.Lock()
 
     def rate(self, method: str) -> bool:
         now = time.monotonic()
@@ -198,6 +204,9 @@ class State:
             headers = {"Host": "127.0.0.1", "Connection": "close"}
             if body:
                 headers["Content-Type"] = "application/json"
+            if port == 29100 and path in NOTIFICATION_PATHS:
+                headers["Authorization"] = "Bearer " + self.token
+                conn.timeout = 12.0
             conn.request(method, path, body=body if method == "POST" else None, headers=headers)
             response = conn.getresponse()
             data = response.read(MAX_BODY + 1)
@@ -219,17 +228,20 @@ class State:
         """
         for txid, body, _created in self.queue.items(after=self.replay_cursor):
             self.replay_cursor = txid
-            try:
-                code, result = self.upstream(self.read_port, "GET", f"/v1/transactions/{txid}/status")
-                if code == 200 and result.get("id") == txid and result.get("finalized") is True:
-                    self.queue.remove(txid)
+            with self.submission_lock:
+                if not self.queue.contains(txid):
                     continue
-                # A 202 is NOT finality. Never delete a signed request because
-                # an intermediate network hop rejected or lost a replay.
-                self.upstream(self.submit_port, "POST", "/v1/transactions", body)
-            except (OSError, ValueError, json.JSONDecodeError, http.client.HTTPException):
-                # The original signed request stays durably queued for retry.
-                pass
+                try:
+                    code, result = self.upstream(self.read_port, "GET", f"/v1/transactions/{txid}/status")
+                    if code == 200 and result.get("id") == txid and result.get("finalized") is True:
+                        self.queue.remove(txid)
+                        continue
+                    # A 202 is NOT finality. Never delete a signed request because
+                    # an intermediate network hop rejected or lost a replay.
+                    self.upstream(self.submit_port, "POST", "/v1/transactions", body)
+                except (OSError, ValueError, json.JSONDecodeError, http.client.HTTPException):
+                    # The original signed request stays durably queued for retry.
+                    pass
 
     def replay(self):
         while not self.stop.wait(3):
@@ -294,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.check("POST"):
             return
-        if self.path != "/v1/transactions" or self.headers.get("Content-Type") != "application/json":
+        if self.path not in NOTIFICATION_PATHS | {"/v1/transactions"} or self.headers.get("Content-Type") != "application/json":
             self.reply(404, {"error": "route not available"})
             return
         if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
@@ -307,23 +319,39 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 raise ValueError("incomplete body")
+            if self.path in NOTIFICATION_PATHS:
+                try:
+                    status, value = self.state.upstream(29100, "POST", self.path, body)
+                    self.reply(status, value)
+                except (OSError, ValueError, http.client.HTTPException):
+                    self.reply(503, {"error": "notification service unavailable"})
+                return
             parsed = json.loads(body)
             txid = transaction_id(parsed)
-            self.state.queue.record(txid, body)
         except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
             self.reply(400, {"error": "invalid devnet signed transfer or queue full"})
             return
-        try:
-            status, value = self.state.upstream(self.state.submit_port, "POST", "/v1/transactions", body)
-            if status == 202 and value.get("id") == txid:
-                self.reply(202, value)
-            elif status in (400, 422):
-                self.state.queue.remove(txid)
-                self.reply(status, value)
-            else:
-                self.reply(503, {"error": "validator did not confirm queue receipt", "id": txid})
-        except (OSError, ValueError, http.client.HTTPException):
-            self.reply(503, {"error": "validator unavailable; safe to retry", "id": txid})
+        # Serialize initial submission with replay so a later rejection cannot
+        # discard a request that might already have been accepted earlier.
+        with self.state.submission_lock:
+            try:
+                created = self.state.queue.record(txid, body)
+            except ValueError:
+                self.reply(400, {"error": "durable queue capacity reached"})
+                return
+            try:
+                status, value = self.state.upstream(self.state.submit_port, "POST", "/v1/transactions", body)
+                if status == 202 and value.get("id") == txid:
+                    self.reply(202, value)
+                elif status in (400, 422) and created:
+                    self.state.queue.remove(txid)
+                    self.reply(status, value)
+                elif status in (400, 422):
+                    self.reply(503, {"error": "previous submission unresolved; check certified status", "id": txid})
+                else:
+                    self.reply(503, {"error": "validator did not confirm queue receipt", "id": txid})
+            except (OSError, ValueError, http.client.HTTPException):
+                self.reply(503, {"error": "validator unavailable; safe to retry", "id": txid})
 
     def do_PUT(self):
         self.reply(405, {"error": "unsupported method"})

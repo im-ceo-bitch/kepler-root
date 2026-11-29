@@ -5,9 +5,9 @@
 //! This must not be exposed to the Internet or an iPhone directly. A future
 //! authenticated gateway must relay signed payloads, not private keys.
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{TcpListener, TcpStream},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{bft_reactor::Reactor, tx::SignedTransfer};
@@ -24,13 +24,27 @@ struct Request {
     body: Vec<u8>,
 }
 
+fn read_before_deadline(
+    stream: &mut TcpStream,
+    bytes: &mut [u8],
+    deadline: Instant,
+) -> Result<usize, &'static str> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("request deadline exceeded");
+    }
+    stream
+        .set_read_timeout(Some(remaining))
+        .map_err(|_| "request socket setup failed")?;
+    stream.read(bytes).map_err(|_| "request read failed")
+}
+
 fn read_request(stream: &mut TcpStream) -> Result<Request, &'static str> {
+    let deadline = Instant::now() + IO_TIMEOUT;
     let mut buffer = Vec::new();
     let mut part = [0u8; 2048];
     let header_end = loop {
-        let n = stream
-            .read(&mut part)
-            .map_err(|_| "request read timed out")?;
+        let n = read_before_deadline(stream, &mut part, deadline)?;
         if n == 0 {
             return Err("incomplete HTTP headers");
         }
@@ -118,9 +132,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, &'static str> {
     }
     while body.len() < size {
         let remaining = (size - body.len()).min(part.len());
-        let n = stream
-            .read(&mut part[..remaining])
-            .map_err(|_| "request body timed out")?;
+        let n = read_before_deadline(stream, &mut part[..remaining], deadline)?;
         if n == 0 {
             return Err("incomplete request body");
         }
@@ -203,18 +215,29 @@ pub fn poll_ingress(
     for _ in 0..2 {
         let (mut stream, remote) = match listener.accept() {
             Ok(pair) => pair,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                break;
+            }
             Err(e) => return Err(e.to_string()),
         };
         if !remote.ip().is_loopback() {
-            return Err("non-loopback transaction peer".into());
+            continue;
         }
-        stream
+        if let Err(error) = stream
             .set_read_timeout(Some(IO_TIMEOUT))
-            .map_err(|e| e.to_string())?;
-        stream
-            .set_write_timeout(Some(IO_TIMEOUT))
-            .map_err(|e| e.to_string())?;
+            .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
+        {
+            eprintln!("transaction ingress socket setup failed: {:?}", error.kind());
+            continue;
+        }
         let (code, result) = match read_request(&mut stream) {
             Ok(req) => process(req, reactor, timestamp_ms),
             Err(error) => (400, json!({"error": error, "accepted": false})),

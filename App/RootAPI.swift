@@ -7,10 +7,27 @@ struct RootManifest: Decodable {
     let supply_spd: String; let created_at: Int; let validator_keys: [String]; let network: String
 }
 struct RootChain: Decodable { let height: UInt64; let genesis_hash: String; let chain_id: String; let finality: String }
-struct RootValidator: Decodable, Identifiable { let id: Int; let running: Bool }
+struct RootValidator: Decodable, Identifiable { let id: Int; let running: Bool; let exit_code: Int?; let pid: Int? }
 struct RootPending: Decodable { let id: String; let sender: String; let nonce: UInt64; let expiry_height: UInt64 }
 struct RootConsensus: Decodable {
-    struct Node: Decodable, Identifiable { let id: Int; let height: UInt64?; let state: String }
+    struct RPC: Decodable {
+        let error: String?; let elapsed_ms: Int; let http_status: Int?
+        var label: String {
+            switch error {
+            case "connection_refused": return "Порт недоступен"
+            case "timeout": return "Таймаут RPC"
+            case "http_error": return "HTTP \(http_status.map(String.init) ?? "—")"
+            case "response_too_large": return "Ответ превышает лимит"
+            case "invalid_json", "invalid_json_shape": return "Некорректный JSON"
+            case nil: return "\(elapsed_ms) мс"
+            default: return "Ошибка транспорта"
+            }
+        }
+    }
+    struct Node: Decodable, Identifiable {
+        let id: Int; let height: UInt64?; let state: String
+        let status_rpc: RPC?; let block_rpc: RPC?
+    }
     let state: String; let common_height: UInt64?; let block_hash: String?; let nodes: [Node]
     var agreed: Bool { state == "agreed" && nodes.count == 4 && Set(nodes.map(\.id)) == Set(0..<4) && nodes.allSatisfy { $0.state == "responding" && $0.height != nil } && (common_height ?? 0) > 0 && block_hash?.count == 64 }
     var label: String {
@@ -18,16 +35,26 @@ struct RootConsensus: Decodable {
         case "agreed": return agreed ? "4/4 совпадают" : "Некорректные данные"
         case "mismatch": return "Расхождение — переводы заблокированы"
         case "waiting": return "Ожидание первого блока"
+        case "catching_up": return "Синхронизация — переводы заблокированы"
         case "unconfigured": return "Сеть не создана"
         default: return "Недостаточно данных"
         }
     }
+}
+struct RootNotificationStatus: Decodable {
+    let configured: Bool; let subscriptions: Int?; let queued: Int?; let last_error: String?; let accepted_this_run: Int
+}
+struct RootResourceSample: Decodable, Identifiable {
+    let name: String; let pid: Int; let cpu_pct: Double; let rss_bytes: UInt64
+    var id: String { name }
 }
 struct RootStatus: Decodable {
     let consensus: RootConsensus?
     let pending: RootPending?
     let server_id: String; let configured: Bool; let manifest: RootManifest?; let chain: RootChain?
     let validators: [RootValidator]; let gateway_running: Bool; let desired_running: Bool; let free_bytes: UInt64
+    var notifications: RootNotificationStatus? = nil
+    var resources: [RootResourceSample]? = nil
 }
 struct RootAudit: Decodable {
     struct Entry: Decodable, Identifiable { let id: Int; let at: Int; let action: String; let result: String }

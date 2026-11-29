@@ -1,0 +1,15 @@
+Block 02 A+B verification in current Linux container
+PASS 42 Node Service, Consensus, notification and backup tests
+PASS 17 RPC Gateway tests (incl. retry preservation, route allowlist)
+PASS 16 Testnet Python tests
+PASS 10 Research harness tests
+PASS 27 CI Python tests
+TOTAL 112 Python tests
+PASS 102 pinned Engine source hashes
+PASS 51 frozen Block 01 checksums
+PASS bounded quorum, Phase 2 and reactor model scripts (not a full proof)
+PASS Swift frontend parse (not macOS/iOS build)
+PASS shell syntax and Python compilation
+PASS project source/assets/entitlement configuration checks
+NOT RUN: Rust fmt/check/test/clippy (cargo/rustc absent), native catch-up and isolated acceptance, Xcode, live Mac migration, APNs delivery.
+No change to real Devnet, Genesis, keys, balances or existing Wallet source.

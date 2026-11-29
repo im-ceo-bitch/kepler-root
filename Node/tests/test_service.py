@@ -15,7 +15,7 @@ class ServiceTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.home=Path(self.temp.name)/'data';self.key=Ed25519PrivateKey.generate()
   initialize(self.home,public(self.key));self.root=RootService(self.home,ROOT/'Engine')
- def tearDown(self):self.root.close();self.root.db.close();self.temp.cleanup()
+ def tearDown(self):self.root.close();self.root.notifications.close();self.root.db.close();self.temp.cleanup()
  def headers(self,method='GET',path='/admin/status',body=b'',**kwargs):
   key=kwargs.get('key',self.key);stamp=str(kwargs.get('stamp',int(time.time())));nonce=kwargs.get('nonce',secrets.token_hex(16))
   msg=preimage(kwargs.get('server',self.root.server_id),stamp,nonce,method,path,body)
@@ -26,7 +26,7 @@ class ServiceTests(unittest.TestCase):
   other=RootService(self.home,ROOT/'Engine')
   try:
    with self.assertRaises(Rejected):other.authorize(h,'GET','/admin/status',b'')
-  finally:other.db.close()
+  finally:other.notifications.close();other.db.close()
  def test_wrong_key_expired_wrong_origin_and_modified_payload_are_rejected(self):
   cases=[self.headers(key=Ed25519PrivateKey.generate()),self.headers(stamp=int(time.time())-120),self.headers(server='other-server')]
   for h in cases:
@@ -65,6 +65,30 @@ class ServiceTests(unittest.TestCase):
   p.write_bytes(original);p.chmod(0o644)
   with self.assertRaises(Rejected):self.root.validate_network()
   p.chmod(0o600);self.assertEqual(self.root.validate_network()['network'],'DEVNET')
+ def test_existing_network_missing_one_or_all_stores_fails_closed(self):
+  self.create();manifest=self.root.manifest()
+  # A fresh, not-yet-started network is valid.
+  self.assertEqual(self.root.validate_network(),manifest)
+  (self.root.home/'autostart').write_text('1')
+  with self.assertRaises(Rejected) as err:self.root.validate_network()
+  self.assertEqual(err.exception.code,'persisted_validator_state_missing_or_unsafe')
+  (self.root.home/'autostart').unlink()
+  for i in range(4):
+   ledger=self.root.network/f'ledger-{i}'
+   for directory in ('certified','signer/votes','signer/locks'):(ledger/directory).mkdir(parents=True)
+   for name in ('certified/manifest.json','signer/identity.json','reactor.json'):(ledger/name).write_text('{}')
+  self.assertEqual(self.root.validate_network(),manifest)
+  (self.root.network/'ledger-0'/'signer'/'identity.json').unlink()
+  with self.assertRaises(Rejected) as err:self.root.validate_network()
+  self.assertEqual(err.exception.code,'persisted_validator_state_missing_or_unsafe')
+ def test_first_start_marker_precedes_signer_launch_and_blocks_silent_recreate(self):
+  self.create();manifest=self.root.manifest();marker=self.root.network/'started-genesis'
+  def spawn(*args):self.assertEqual(marker.read_text(),manifest['genesis_hash'])
+  with patch.object(Path,'is_file',return_value=True),patch.object(self.root,'spawn',side_effect=spawn) as launch:
+   self.root.start();self.assertEqual(launch.call_count,5)
+  (self.root.home/'autostart').unlink()
+  with self.assertRaises(Rejected) as err:self.root.validate_network()
+  self.assertEqual(err.exception.code,'persisted_validator_state_missing_or_unsafe')
  def test_initial_supply_bounds_and_runtime_validation_fail_closed(self):
   for bad in ['0','-1','1.5','10000000000','nan']:
    with self.assertRaises(Rejected):self.root.configure({'treasury':'spider1'+'q'*38,'supply_spd':bad})
@@ -75,10 +99,39 @@ class ServiceTests(unittest.TestCase):
   self.create()
   with self.assertRaises(Rejected):self.root.transfer({'payload':{},'signature':'00','public_key':public(self.key)})
   self.assertIsNone(self.root.db.execute('SELECT * FROM pending').fetchone())
+ def test_failed_restart_preflight_does_not_stop_existing_nodes(self):
+  with patch.object(self.root,'validate_network',side_effect=Rejected('local_network_integrity_check_failed',409)),patch.object(self.root,'stop') as stop:
+   with self.assertRaises(Rejected):self.root.handle('POST','/admin/network/restart',b'{}')
+   stop.assert_not_called()
+ def test_process_exit_is_visible_without_false_online(self):
+  proc=SimpleNamespace(pid=123,poll=lambda: 1)
+  self.root.processes['validator-0']=proc
+  try:self.assertEqual(self.root.process_status(0),{'id':0,'running':False,'exit_code':1,'pid':None})
+  finally:self.root.processes.clear()
  def test_unconfigured_status_is_truthful(self):
   data=self.root.status();self.assertFalse(data['configured']);self.assertIsNone(data['chain'])
   self.assertEqual(sum(v['running'] for v in data['validators']),0)
   with self.assertRaises(Rejected):self.root.start()
+ def test_wallet_notification_subscription_requires_bearer_and_wallet_signature(self):
+  from notifications import wallet_message
+  self.create();m=self.root.manifest();token=(self.root.network/'gateway.token').read_text().strip()
+  pk=public(self.key);address=self.gateway.pubkey_address(bytes.fromhex(pk));stamp=int(time.time());nonce=secrets.token_hex(16)
+  data={'address':address,'public_key':pk,'device_token':'ab'*32,'environment':'sandbox','timestamp':stamp,'nonce':nonce,'genesis_hash':m['genesis_hash']}
+  data['signature']=self.key.sign(wallet_message(m['genesis_hash'],'register',address,data['device_token'],'sandbox',stamp,nonce)).hex()
+  path='/v1/notifications/register';headers={'Authorization':'Bearer '+token}
+  with self.assertRaises(Rejected):self.root.wallet_notifications({},path,encoded(data))
+  with patch.object(self.root,'consensus',return_value={'state':'unavailable'}):
+   with self.assertRaises(Rejected):self.root.wallet_notifications(headers,path,encoded(data))
+  with patch.object(self.root,'consensus',return_value={'state':'agreed','common_height':12,'block_hash':'a'*64}):
+   result=self.root.wallet_notifications(headers,path,encoded(data));self.assertEqual(result,{'status':'registered','delivery_configured':False})
+   with self.assertRaises(ValueError):self.root.wallet_notifications(headers,path,encoded(data))
+  self.assertEqual(self.root.notifications.status()['subscriptions'],1)
+  self.assertEqual(self.root.notifications.db.execute('SELECT height FROM cursor').fetchone()[0],12)
+ def test_root_notification_subscription_signed_admin_path(self):
+  self.assertEqual(self.root.handle('POST','/admin/notifications/register',encoded({'device_token':'ab'*32,'environment':'sandbox'}))['status'],'registered')
+  self.assertEqual(self.root.handle('GET','/admin/notifications',b'{}')['subscriptions'],1)
+  self.assertEqual(self.root.handle('POST','/admin/notifications/unregister',encoded({'device_token':'ab'*32,'environment':'sandbox'}))['status'],'unregistered')
+  self.assertEqual(self.root.notifications.status()['subscriptions'],0)
  def test_http_health_and_signed_admin_roundtrip(self):
   server=Server(('127.0.0.1',0),Handler);server.root=self.root
   thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base=f'http://127.0.0.1:{server.server_port}'

@@ -1,34 +1,74 @@
 """Read-only four-node evidence checks for Root's fixed local devnet.
 No claim of independent operators or independent cryptographic QC verification.
 """
-import concurrent.futures, http.client, json, re
+import concurrent.futures, http.client, json, re, time
+from dataclasses import dataclass
 
 PORTS = (28982, 28984, 28986, 28988)
 CHAIN = 'spider-devnet-1'
 FINALITY = 'verified_bft_evidence_research'
 HEX = re.compile(r'^[0-9a-f]{64}$')
+# Operator readiness policy only; never changes BFT quorum or finality.
+MAX_READY_HEIGHT_SKEW = 2
+
+
+@dataclass(frozen=True)
+class RpcResult:
+    data: dict | None
+    error: str | None
+    elapsed_ms: int
+    http_status: int | None = None
+
+
+def read_node_detailed(port, path):
+    if port not in PORTS or not path.startswith('/v1/'):
+        raise ValueError('unsupported local RPC')
+    started = time.monotonic()
+    c = http.client.HTTPConnection('127.0.0.1', port, timeout=1.5)
+    status = None
+    def result(data=None, error=None):
+        return RpcResult(data, error, round((time.monotonic()-started)*1000), status)
+    try:
+        c.request('GET', path, headers={'Connection': 'close'})
+        r = c.getresponse(); status = r.status
+        if status != 200:
+            return result(error='http_error')
+        raw = r.read(1024*1024+1)
+        if len(raw) > 1024*1024:
+            return result(error='response_too_large')
+        data = json.loads(raw)
+        return result(data=data) if isinstance(data, dict) else result(error='invalid_json_shape')
+    except ConnectionRefusedError:
+        return result(error='connection_refused')
+    except TimeoutError:
+        return result(error='timeout')
+    except ValueError:
+        return result(error='invalid_json')
+    except (OSError, http.client.HTTPException):
+        return result(error='transport_error')
+    finally:
+        c.close()
 
 
 def read_node(port, path):
-    if port not in PORTS or not path.startswith('/v1/'):
-        raise ValueError('unsupported local RPC')
-    c = http.client.HTTPConnection('127.0.0.1', port, timeout=1.5)
-    try:
-        c.request('GET', path, headers={'Connection': 'close'})
-        r = c.getresponse(); raw = r.read(1024*1024+1)
-        if r.status != 200 or len(raw) > 1024*1024:
-            return None
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError, http.client.HTTPException):
-        return None
-    finally:
-        c.close()
+    return read_node_detailed(port, path).data
 
 
 def read_all(path):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         return list(pool.map(lambda port: read_node(port, path), PORTS))
+
+
+def read_all_detailed(path):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(lambda port: read_node_detailed(port, path), PORTS))
+
+
+def unpack_rpc(value, node, phase):
+    if isinstance(value, RpcResult):
+        node[phase] = {'error':value.error,'elapsed_ms':value.elapsed_ms,'http_status':value.http_status}
+        return value.data
+    return value
 
 
 def height(value):
@@ -44,6 +84,7 @@ def snapshot(manifest, read, verify_block):
     statuses = read('/v1/status')
     if len(statuses) != 4:
         return result
+    statuses = [unpack_rpc(value, node, 'status_rpc') for node,value in zip(result['nodes'],statuses)]
     for node, status in zip(result['nodes'], statuses):
         if not isinstance(status, dict):
             continue
@@ -61,14 +102,17 @@ def snapshot(manifest, read, verify_block):
     if common == 0:
         result['state']='waiting'; return result
     blocks = read(f'/v1/blocks/{common}')
-    if len(blocks)!=4 or any(not isinstance(b,dict) for b in blocks):
+    if len(blocks)!=4:
+        return result
+    blocks = [unpack_rpc(value, node, 'block_rpc') for node,value in zip(result['nodes'],blocks)]
+    if any(not isinstance(b,dict) for b in blocks):
         return result
     fingerprints = set()
     try:
         for response,status in zip(blocks,statuses):
             if response['finality'] != FINALITY: raise ValueError('wrong finality')
             block = response['block']
-            if block['height'] != common: raise ValueError('wrong height')
+            if not height(block['height']) or block['height'] != common: raise ValueError('wrong height')
             verify_block(block, genesis_hash=manifest['genesis_hash'])
             if status['height']==common and (status['latest_hash'],status['state_root']) != (block['hash'],block['state_root']):
                 raise ValueError('tip mismatch')
@@ -77,7 +121,9 @@ def snapshot(manifest, read, verify_block):
         result['state']='mismatch'; return result
     if len(fingerprints)!=1:
         result['state']='mismatch'; return result
-    result.update(state='agreed',block_hash=next(iter(fingerprints))[0])
+    skew = max(s['height'] for s in statuses) - common
+    result.update(state='catching_up' if skew > MAX_READY_HEIGHT_SKEW else 'agreed',
+                  block_hash=next(iter(fingerprints))[0], height_skew=skew)
     return result
 
 

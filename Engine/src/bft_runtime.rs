@@ -1,8 +1,10 @@
 //! Private loopback validator runner for the bounded Block 2 reactor.
 //! Configuration supplies genesis, static membership, key and independent store.
 use crate::{
+    bft_phase2::Ballot,
     bft_reactor::{Message, Reactor},
-    consensus::ValidatorSet,
+    consensus::{ValidatorSet, VoteStep},
+    finality_gate::FinalityEvidence,
     ledger::Genesis,
     tx::SignedTransfer,
 };
@@ -10,9 +12,10 @@ use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     error::Error,
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     thread,
@@ -48,6 +51,72 @@ fn default_duration() -> u64 {
 }
 const FRAME: usize = 4 * 1024 * 1024;
 const TX_BATCH_LIMIT: usize = 8;
+const CONSENSUS_BATCH_LIMIT: usize = 16;
+const SYNC_INTERVAL: Duration = Duration::from_millis(750);
+const SYNC_REPLY_INTERVAL: Duration = Duration::from_millis(250);
+
+// Localhost-only request for exactly the next missing certified record.
+// This is transport scheduling, not a new vote or a new finality rule.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatchupRequest {
+    kind: String,
+    requester: SocketAddr,
+    set_hash: String,
+    height: u64,
+}
+
+fn valid_catchup_request(
+    request: &CatchupRequest,
+    peers: &[SocketAddr],
+    set_hash: &str,
+    local_height: u64,
+) -> bool {
+    request.kind == "certified_catchup_v1"
+        && request.requester.ip().is_loopback()
+        && peers.contains(&request.requester)
+        && request.set_hash == set_hash
+        && request.height > 0
+        && request.height <= local_height
+}
+
+// A quorum-authenticated future tip is only a hint to request history.
+// It MUST NOT be applied without executing every intervening record locally.
+fn certified_hint(proof: &FinalityEvidence, set: &ValidatorSet) -> bool {
+    let p = &proof.proposal;
+    p.verify(set).is_ok()
+        && proof
+            .precommits
+            .verify(
+                set,
+                p.height,
+                p.round,
+                VoteStep::Precommit,
+                &Ballot::Block(p.block.hash.clone()),
+            )
+            .is_ok()
+}
+
+#[cfg(unix)]
+fn private_config(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o077 == 0
+}
+#[cfg(not(unix))]
+fn private_config(_meta: &fs::Metadata) -> bool {
+    // The live key-permission policy has no reviewed Windows implementation.
+    false
+}
+
+fn transient_accept_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+    )
+}
 
 /// A transfer batch is distinct from the existing consensus array wire format,
 /// preserving compatibility with the signed BFT frame tests. Not encrypted;
@@ -64,6 +133,7 @@ struct TransferBatch {
 enum Incoming {
     Consensus(Vec<Message>),
     Transfers(TransferBatch),
+    Catchup(CatchupRequest),
 }
 
 /// Re-validate each signed transfer against this validator's candidate ledger.
@@ -139,17 +209,41 @@ fn rotating_replay<T: Clone>(history: &[T], cursor: &mut usize, budget: usize) -
     selected
 }
 
+fn read_exact_until(
+    stream: &mut TcpStream,
+    mut bytes: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "frame deadline"));
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        match stream.read(bytes) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => bytes = &mut bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
 fn receive(mut stream: TcpStream) -> Result<Incoming, Box<dyn Error>> {
-    stream.set_read_timeout(Some(Duration::from_millis(250)))?;
+    let deadline = Instant::now() + Duration::from_millis(250);
     let mut header = [0; 4];
-    stream.read_exact(&mut header)?;
+    read_exact_until(&mut stream, &mut header, deadline)?;
     let len = u32::from_be_bytes(header) as usize;
     if len == 0 || len > FRAME {
         return Err("invalid frame length".into());
     }
     let mut bytes = vec![0; len];
-    stream.read_exact(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    read_exact_until(&mut stream, &mut bytes, deadline)?;
+    let incoming = serde_json::from_slice(&bytes)?;
+    if matches!(&incoming, Incoming::Consensus(messages) if messages.len() > CONSENSUS_BATCH_LIMIT) {
+        return Err("consensus batch limit exceeded".into());
+    }
+    Ok(incoming)
 }
 fn send(addr: SocketAddr, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     if bytes.is_empty() || bytes.len() > FRAME {
@@ -162,7 +256,14 @@ fn send(addr: SocketAddr, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
-    let bytes = fs::read(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > FRAME as u64 {
+        return Err("unsafe validator configuration file".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(FRAME as u64 + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > FRAME {
         return Err("configuration too large".into());
     }
@@ -170,13 +271,22 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
     if !c.listen.ip().is_loopback()
         || c.peers.iter().any(|a| !a.ip().is_loopback())
         || c.peers.len() > 16
-        || c.timeout_ms < 200
+        || c.listen.port() == 0
+        || c.peers.iter().any(|a| a.port() == 0 || *a == c.listen)
+        || c.peers.iter().collect::<std::collections::BTreeSet<_>>().len() != c.peers.len()
+        || !(200..=60_000).contains(&c.timeout_ms)
+        || (c.wallet_devnet_live && !private_config(&meta))
         || c.duration_ms > 300000
         || (c.wallet_devnet_live && (c.tx_listen.is_none() || c.wallet_listen.is_none()))
-        || c.tx_listen
-            .is_some_and(|a| !a.ip().is_loopback() || a == c.listen || c.peers.contains(&a))
+        || c.tx_listen.is_some_and(|a| {
+            !a.ip().is_loopback() || a.port() == 0 || a == c.listen || c.peers.contains(&a)
+        })
         || c.wallet_listen.is_some_and(|a| {
-            !a.ip().is_loopback() || a == c.listen || c.peers.contains(&a) || c.tx_listen == Some(a)
+            !a.ip().is_loopback()
+                || a.port() == 0
+                || a == c.listen
+                || c.peers.contains(&a)
+                || c.tx_listen == Some(a)
         })
     {
         return Err("private lab requires loopback peers and bounded timers".into());
@@ -185,6 +295,8 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
         .try_into()
         .map_err(|_| "key must be 32 bytes")?;
     eprintln!("VALIDATOR startup: opening persisted reactor state");
+    let validators = c.validators.clone();
+    let set_hash = validators.hash();
     let mut reactor = Reactor::open(
         c.directory,
         c.genesis,
@@ -233,6 +345,11 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
     let mut transport_failures = 0u64;
     let mut last_rejection = String::new();
     let mut last_report = Instant::now();
+    let mut catchup_tip = reactor.height();
+    let mut catchup_peer = 0usize;
+    let mut last_catchup = Instant::now();
+    let mut last_hint_check: Option<Instant> = None;
+    let mut last_sync_reply: BTreeMap<SocketAddr, Instant> = BTreeMap::new();
     while c.wallet_devnet_live || start.elapsed() < Duration::from_millis(c.duration_ms) {
         // Never allow a burst of TCP reads to monopolize the consensus loop.
         // 128 sockets * 500 ms used to risk a 64-second stall before the next
@@ -243,6 +360,21 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
                 Ok((s, _)) => match receive(s) {
                     Ok(Incoming::Consensus(messages)) => {
                         for message in messages {
+                            if let Message::Commit(proof) = &message {
+                                if proof.proposal.height > reactor.height().saturating_add(1) {
+                                    // Do not execute an out-of-order record. A signed
+                                    // higher tip triggers a bounded, sequential pull.
+                                    if proof.proposal.height > catchup_tip
+                                        && last_hint_check.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL)
+                                    {
+                                        last_hint_check = Some(Instant::now());
+                                        if certified_hint(proof, &validators) {
+                                            catchup_tip = proof.proposal.height;
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
                             match reactor.receive(message) {
                                 Ok(()) => accepted += 1,
                                 Err(reason) => {
@@ -272,13 +404,46 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
                             }
                         }
                     }
+                    Ok(Incoming::Catchup(request)) => {
+                        if valid_catchup_request(&request, &c.peers, &set_hash, reactor.height())
+                            && last_sync_reply
+                                .get(&request.requester)
+                                .is_none_or(|t| t.elapsed() >= SYNC_REPLY_INTERVAL)
+                        {
+                            last_sync_reply.insert(request.requester, Instant::now());
+                            // A changed/missing local journal record remains a fatal
+                            // integrity error. Only delivery errors are nonfatal.
+                            let proof = reactor.evidence(request.height)?;
+                            let frame = serde_json::to_vec(&[Message::Commit(proof)])?;
+                            if send(request.requester, &frame).is_err() {
+                                transport_failures += 1;
+                            }
+                        }
+                    }
                     Err(error) => {
                         malformed_frames += 1;
                         last_frame_error = error.to_string();
                     }
                 },
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if transient_accept_error(&e) => break,
                 Err(e) => return Err(e.into()),
+            }
+        }
+        if reactor.height() < catchup_tip
+            && !c.peers.is_empty()
+            && last_catchup.elapsed() >= SYNC_INTERVAL
+        {
+            let request = CatchupRequest {
+                kind: "certified_catchup_v1".into(),
+                requester: c.listen,
+                set_hash: set_hash.clone(),
+                height: reactor.height().saturating_add(1),
+            };
+            let peer = c.peers[catchup_peer % c.peers.len()];
+            catchup_peer = (catchup_peer + 1) % c.peers.len();
+            last_catchup = Instant::now();
+            if send(peer, &serde_json::to_vec(&request)?).is_err() {
+                transport_failures += 1;
             }
         }
         let next = (reactor.height(), reactor.round());
@@ -405,8 +570,8 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
         }
         if last_report.elapsed() >= Duration::from_secs(2) {
             println!(
-                "REACTOR height={} round={} target={} accepted={} rejected={} frame_errors={} send_errors={} last_rejection={:?} last_frame_error={:?}",
-                reactor.height(), reactor.round(), c.target_height,
+                "REACTOR height={} round={} target={} catchup_tip={} accepted={} rejected={} frame_errors={} send_errors={} last_rejection={:?} last_frame_error={:?}",
+                reactor.height(), reactor.round(), c.target_height, catchup_tip,
                 accepted, rejected, malformed_frames, transport_failures,
                 last_rejection, last_frame_error
             );
@@ -483,6 +648,43 @@ mod block3_relay_wire_tests {
     }
 
     #[test]
+    fn expired_frame_deadline_never_reads_from_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client.write_all(b"test").unwrap();
+        let mut data = [0; 4];
+        let error = read_exact_until(&mut server, &mut data, Instant::now()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        read_exact_until(&mut server, &mut data, Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(&data, b"test");
+    }
+
+    #[test]
+    fn catchup_only_serves_known_peers_and_existing_nonzero_heights() {
+        let known = "127.0.0.1:27001".parse().unwrap();
+        let mut request = CatchupRequest {
+            kind: "certified_catchup_v1".into(),
+            requester: known,
+            set_hash: "test-set".into(),
+            height: 1,
+        };
+        assert!(valid_catchup_request(&request, &[known], "test-set", 20));
+        assert!(!valid_catchup_request(&request, &[], "test-set", 20));
+        assert!(!valid_catchup_request(&request, &[known], "other-set", 20));
+        request.height = 0;
+        assert!(!valid_catchup_request(&request, &[known], "test-set", 20));
+        request.height = 21;
+        assert!(!valid_catchup_request(&request, &[known], "test-set", 20));
+        request.height = 1;
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Incoming>(&bytes).unwrap(),
+            Incoming::Catchup(_)
+        ));
+    }
+
+    #[test]
     fn signed_transfer_frames_have_a_separate_explicit_wire_type() {
         let batch = TransferBatch {
             kind: "signed_transfers_v1".into(),
@@ -492,7 +694,7 @@ mod block3_relay_wire_tests {
         let incoming: Incoming = serde_json::from_slice(&bytes).unwrap();
         match incoming {
             Incoming::Transfers(actual) => assert_eq!(actual.kind, "signed_transfers_v1"),
-            Incoming::Consensus(_) => panic!("transfer frame parsed as consensus"),
+            _ => panic!("transfer frame parsed as another message type"),
         }
         // The legacy signed-consensus array remains valid on the wire.
         let legacy: Incoming = serde_json::from_slice(b"[]").unwrap();

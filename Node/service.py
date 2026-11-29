@@ -4,11 +4,13 @@ Bind to loopback; publish ONLY through a named HTTPS Cloudflare Tunnel.
 The owner public key is provisioned locally. No seed/private wallet keys accepted.
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, re, secrets, shutil, signal, sqlite3, stat, subprocess, sys, threading, time
+import argparse, hashlib, hmac, json, os, re, secrets, shutil, signal, sqlite3, stat, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
-from consensus import snapshot, read_all, receipt_state
+from consensus import snapshot, read_all, read_all_detailed, receipt_state
+from notifications import Notifications, UnavailableNotifications, WALLET_PATHS, validate_subscription, TOKEN, ENV
+from supervisor import last_network_exit, sample_processes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives import serialization
 
@@ -41,6 +43,10 @@ class RootService:
         self.db.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER, action TEXT, result TEXT)')
         self.db.execute('CREATE TABLE IF NOT EXISTS pending (singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT NOT NULL)')
         self.db.commit()
+        try:self.notifications = Notifications(self.home)
+        except (OSError,ValueError,sqlite3.Error):self.notifications=UnavailableNotifications()
+        self.resources=[];self.resource_samples=0;self.log_offsets={};self.restart_attempts={};self.restart_after={}
+        self.monitor_stop = threading.Event()
         self.gateway_script=self.engine/'gateway/spider_wallet_gateway.py'
         # Same read-only block verification as the Blockchain acceptance tool.
         sys.path.insert(0,str(self.engine/'testnet'))
@@ -49,6 +55,7 @@ class RootService:
     def authorize(self,headers,method,path,body):
         key=headers.get('X-Root-Key','');stamp=headers.get('X-Root-Time','');nonce=headers.get('X-Root-Nonce','')
         signature=headers.get('X-Root-Signature','')
+        if hasattr(headers,"get_all") and any(len(headers.get_all(h, []))>1 for h in ("X-Root-Key","X-Root-Time","X-Root-Nonce","X-Root-Signature")):raise Rejected("ambiguous_authorization",401)
         if key!=self.owner or not re.fullmatch(r'[0-9]{10,12}',stamp) or not re.fullmatch(r'[0-9a-f]{32}',nonce):raise Rejected('unauthorized',401)
         now=int(time.time())
         if abs(now-int(stamp))>60 or not re.fullmatch(r'[0-9a-f]{128}',signature):raise Rejected('expired_or_invalid_signature',401)
@@ -76,7 +83,7 @@ class RootService:
                 return json.loads(raw)
         except Exception:return None
     def consensus(self):
-        return snapshot(self.manifest(),read_all,self.verify_block)
+        return snapshot(self.manifest(),read_all_detailed,self.verify_block)
     def status(self):
         manifest=self.manifest();chain=self.rpc('/v1/status') if manifest else None
         if chain and (chain.get('genesis_hash')!=manifest['genesis_hash'] or chain.get('chain_id')!='spider-devnet-1'):
@@ -84,9 +91,9 @@ class RootService:
         consensus=self.consensus()
         pending=self.pending_state(chain,consensus)
         return {'consensus':consensus,'pending':pending,'server_id':self.server_id,'configured':bool(manifest),'manifest':manifest,'chain':chain,
-                'validators':[{'id':i,'running':self.is_running('validator-'+str(i))} for i in range(4)],
+                'validators':[self.process_status(i) for i in range(4)],
                 'gateway_running':self.is_running('gateway'),'desired_running':(self.home/'autostart').exists(),
-                'free_bytes':shutil.disk_usage(self.home).free}
+                'free_bytes':shutil.disk_usage(self.home).free,'notifications':self.notifications.status(),'resources':self.resources}
     def pending_state(self,chain=None,consensus=None):
         row=self.db.execute('SELECT payload FROM pending WHERE singleton=1').fetchone()
         if not row:return None
@@ -94,8 +101,13 @@ class RootService:
         manifest=self.manifest()
         result=receipt_state(item,consensus if consensus is not None else self.consensus(),read_all,self.transaction_id,self.verify_block,manifest['genesis_hash']) if manifest else None
         if result:
-            self.db.execute('DELETE FROM pending WHERE singleton=1');self.db.commit()
-            self.log('treasury/'+item['id'],result)
+            # Atomic retirement and audit: a crash cannot lose the receipt record.
+            with self.db:
+                self.db.execute('DELETE FROM pending WHERE singleton=1')
+                self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(int(time.time()),'treasury/'+item['id'],result))
+            if result=='finalized':
+                try:self.notifications.observe('treasury/'+item['id'],'finalized','treasury_finalized')
+                except (ValueError,sqlite3.Error):pass  # Notification failure cannot alter finality.
             return None
         return {k:v for k,v in item.items() if k!='signed'}
     def transfer(self,b):
@@ -126,6 +138,11 @@ class RootService:
         return {'status':'queued_not_finalized','id':txid}
     def is_running(self,name):
         p=self.processes.get(name);return p is not None and p.poll() is None
+    def process_status(self,i):
+        p=self.processes.get('validator-'+str(i))
+        code=p.poll() if p is not None else None
+        return {'id':i,'running':p is not None and code is None,
+                'exit_code':code,'pid':p.pid if p is not None and code is None else None}
     def configure(self,b):
         if self.network.exists():raise Rejected('network_already_exists',409)
         if set(b)!= {'treasury','supply_spd'} or not ADDRESS.fullmatch(str(b['treasury'])):raise Rejected('invalid_treasury')
@@ -169,7 +186,14 @@ class RootService:
         log=logs/(name+'.log')
         if log.exists() and log.stat().st_size>10*1024*1024:os.replace(log,logs/(name+'.previous.log'))
         handle=log.open('ab');os.chmod(log,0o600)
-        self.processes[name]=subprocess.Popen(args,stdout=handle,stderr=handle,stdin=subprocess.DEVNULL,start_new_session=False)
+        self.log_offsets[name]=log.stat().st_size
+        try:
+            process=subprocess.Popen(args,stdout=handle,stderr=handle,stdin=subprocess.DEVNULL,start_new_session=False)
+        except OSError:
+            handle.close()
+            self.log('process/'+name,'spawn_failed')
+            raise Rejected('process_spawn_failed',503)
+        self.processes[name]=process
         self.handles[name]=handle
     def validate_network(self):
         """Fail closed before starting any signer with modified identity or genesis."""
@@ -194,17 +218,50 @@ class RootService:
                 directory=self.network/f'ledger-{i}'
                 if directory.is_symlink() or c['directory']!=str(directory) or c['listen']!=f'127.0.0.1:{27000+i}' or c['peers']!=[f'127.0.0.1:{27000+j}' for j in range(4) if j!=i] or c['tx_listen']!=f'127.0.0.1:{28981+i*2}' or c['wallet_listen']!=f'127.0.0.1:{28982+i*2}' or c['wallet_devnet_live'] is not True:raise ValueError()
         except (OSError,ValueError,TypeError,KeyError,OverflowError,AttributeError):raise Rejected('local_network_integrity_check_failed',409)
+        # Existing validator identities must never silently start with a
+        # newly created signing directory after a partial loss of local state.
+        # A new network may start only when all four stores are absent and
+        # there is no evidence that it has ever been started.
+        marker=self.network/'started-genesis'
+        ledgers=[self.network/f'ledger-{i}' for i in range(4)]
+        try:
+            marker_exists=marker.exists() or marker.is_symlink()
+            if marker_exists and load('started-genesis',False)!=m['genesis_hash']:
+                raise ValueError('network start marker mismatch')
+            if marker_exists or (self.home/'autostart').exists() or any(p.exists() or p.is_symlink() for p in ledgers):
+                for directory in ledgers:
+                    for relative in ('','certified','signer','signer/votes','signer/locks'):
+                        path=directory/relative
+                        if not stat.S_ISDIR(path.lstat().st_mode):raise ValueError('missing/unsafe ledger directory')
+                    for relative in ('certified/manifest.json','signer/identity.json','reactor.json'):
+                        path=directory/relative
+                        if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size==0:
+                            raise ValueError('missing/unsafe persisted validator state')
+        except (OSError,ValueError):raise Rejected('persisted_validator_state_missing_or_unsafe',409)
         return m
     def start(self):
-        self.validate_network()
+        manifest=self.validate_network()
         validator=self.engine/'target/release/spider-validator'
         if not validator.is_file():raise Rejected('install_node_runtime_first',503)
-        for i in range(4):self.spawn('validator-'+str(i),[str(validator),str(self.network/('validator-'+str(i)+'.json'))])
+        marker=self.network/'started-genesis'
+        if not marker.exists():
+            # Persist the initialization intent before launching a signer.
+            # Interrupted first startup is deliberately not silently reset.
+            try:
+                private_write(marker,manifest['genesis_hash'].encode())
+                fd=os.open(self.network,os.O_RDONLY)
+                try:os.fsync(fd)
+                finally:os.close(fd)
+            except OSError:raise Rejected('network_start_marker_not_durable',503)
+        for i in range(4):
+            name='validator-'+str(i)
+            self.restart_attempts.pop(name,None);self.restart_after.pop(name,None)
+            self.spawn(name,[str(validator),str(self.network/(name+'.json'))])
         self.spawn('gateway',[sys.executable,str(self.gateway_script),'--token-file',str(self.network/'gateway.token'),'--db',str(self.network/'pending.sqlite3')])
         private_write(self.home/'autostart',b'1')
         return {'status':'starting'}
-    def stop(self):
-        (self.home/'autostart').unlink(missing_ok=True)
+    def stop(self,preserve_desired=False):
+        if not preserve_desired:(self.home/'autostart').unlink(missing_ok=True)
         for p in self.processes.values():
             if p.poll() is None:p.terminate()
         deadline=time.monotonic()+6
@@ -217,13 +274,92 @@ class RootService:
         return {'status':'stopped'}
     def close(self):
         # Preserve explicit operator intent across a launchd restart.
-        resume=(self.home/'autostart').exists();self.stop()
-        if resume:private_write(self.home/'autostart',b'1')
+        self.stop(preserve_desired=True)
+    def wallet_notifications(self,headers,path,body):
+        if path not in WALLET_PATHS:raise Rejected('not_found',404)
+        m=self.manifest()
+        if not m:raise Rejected('create_network_first',409)
+        token=(self.network/'gateway.token').read_text().strip()
+        if not hmac.compare_digest(headers.get('Authorization',''),'Bearer '+token):raise Rejected('unauthorized',401)
+        b=json.loads(body);action=path.rsplit('/',1)[1]
+        from local_testnet import pubkey_address
+        validate_subscription(b,m['genesis_hash'],action,pubkey_address,int(time.time()))
+        h=0;anchor=None
+        if action=='register':
+            health=self.consensus()
+            if health['state']!='agreed':raise Rejected('four_validator_agreement_required',503)
+            h=health['common_height'];anchor=health['block_hash']
+        return self.notifications.subscribe('wallet',b['address'],b['device_token'],b['environment'],m['genesis_hash'],h,action,b['nonce'],anchor)
+    def observe(self,*args):
+        try:self.notifications.observe(*args)
+        except (ValueError,sqlite3.Error):self.notifications.last_error="notification_event_storage_failed"
+    def monitor_once(self):
+        # Do not keep the administration lock across APNs network calls.
+        with self.lock:
+            desired=(self.home/'autostart').exists();m=self.manifest()
+            self.resources=sample_processes(self.processes)
+            if desired and m:
+                high=any(r['name'].startswith('validator-') and r['cpu_pct']>=85 for r in self.resources) or sum(r['rss_bytes'] for r in self.resources)>1536*1024**2
+                self.resource_samples=self.resource_samples+1 if high else 0
+                if self.resource_samples>=3:self.observe('resources','high','resource_warning')
+                elif not high and self.resources:self.observe('resources','normal')
+                for i in range(4):
+                    name='validator-'+str(i);running=self.is_running(name)
+                    self.observe(name,'online' if running else 'offline',None if running else 'validator_down')
+                    proc=self.processes.get(name)
+                    # Retry only the two observed connection errors, and only
+                    # a bounded number of times per explicit start. Unknown
+                    # exits require operator inspection; signer journals are untouched.
+                    if proc is not None and not running and self.restart_attempts.get(name,0)<3 and time.monotonic()>=self.restart_after.get(name,0) and last_network_exit(self.home/'logs'/(name+'.log'),self.log_offsets.get(name,0),proc.poll()):
+                        attempts=self.restart_attempts.get(name,0)+1
+                        self.restart_attempts[name]=attempts;self.restart_after[name]=time.monotonic()+60*attempts
+                        try:
+                            self.validate_network()
+                            self.spawn(name,[str(self.engine/'target/release/spider-validator'),str(self.network/(name+'.json'))])
+                            self.log('supervisor/'+name,'transient_restart')
+                        except (Rejected,OSError):self.log('supervisor/'+name,'restart_refused')
+                # Gateway has no signing keys. Recover only a tracked exited child;
+                # validators fail closed pending operator review of their journals.
+                if 'gateway' in self.processes and not self.is_running('gateway'):
+                    now=time.monotonic()
+                    if now>=getattr(self,'next_gateway_retry',0):
+                        self.next_gateway_retry=now+60
+                        self.validate_network()
+                        self.spawn('gateway',[sys.executable,str(self.gateway_script),'--token-file',str(self.network/'gateway.token'),'--db',str(self.network/'pending.sqlite3')])
+                if shutil.disk_usage(self.home).free<2*1024**3:
+                    self.observe('disk','low','resource_warning')
+                else:self.observe('disk','ok')
+            need_health=self.notifications.has_subscriptions() or self.db.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is not None
+        if desired and m and need_health:
+            health=self.consensus()
+            with self.lock:
+                # Do not index or publish a recovery observed during an explicit stop.
+                if (self.home/'autostart').exists():
+                    state=health['state']
+                    self.observe('consensus',state,'network_recovered' if state=='agreed' else 'network_unavailable')
+                    self.pending_state(consensus=health)
+            if (self.home/'autostart').exists():
+                self.notifications.scan(m,health,read_all,self.verify_block,self.transaction_id)
+    def deliver_notifications(self):
+        while not self.monitor_stop.wait(5):
+            try:self.notifications.deliver()
+            except Exception:self.notifications.last_error='delivery_cycle_failed'
+    def monitor(self):
+        while not self.monitor_stop.wait(15):
+            try:self.monitor_once()
+            except Exception:
+                # Never restart a signer or stop the HTTP service because monitoring failed.
+                self.notifications.last_error='monitor_cycle_failed'
+
     def handle(self,method,path,body):
         with self.lock:
             b=json.loads(body or b'{}')
             if not isinstance(b,dict):raise Rejected('invalid_json')
             if method=='GET' and path=='/admin/status':return self.status()
+            if method=='GET' and path=='/admin/notifications':return self.notifications.status()
+            if method=='POST' and path in ('/admin/notifications/register','/admin/notifications/unregister'):
+                if set(b)!= {'device_token','environment'} or not isinstance(b['device_token'],str) or not TOKEN.fullmatch(b['device_token']) or b['environment'] not in ENV:raise Rejected('invalid_subscription')
+                return self.notifications.subscribe('root',self.owner,b['device_token'],b['environment'],'',0,path.rsplit('/',1)[1])
             if method=='GET' and path=='/admin/audit':
                 rows=self.db.execute('SELECT id,at,action,result FROM audit ORDER BY id DESC LIMIT 100').fetchall()
                 return {'entries':[dict(zip(['id','at','action','result'],r)) for r in rows]}
@@ -241,7 +377,9 @@ class RootService:
             elif method=='POST' and path=='/admin/network/start': result=self.start()
             elif method=='POST' and path=='/admin/network/stop': result=self.stop()
             elif method=='POST' and path=='/admin/network/restart':
-                if not self.manifest():raise Rejected('create_network_first',409)
+                # Do not stop a live network when its replacement cannot pass preflight.
+                self.validate_network()
+                if not (self.engine/'target/release/spider-validator').is_file():raise Rejected('install_node_runtime_first',503)
                 self.stop();result=self.start()
             elif method=='POST' and path=='/admin/wallet-access':
                 if not self.manifest():raise Rejected('create_network_first',409)
@@ -264,6 +402,9 @@ class Handler(BaseHTTPRequestHandler):
             if len(body)!=length:raise Rejected('incomplete_body')
             if self.command=='GET' and self.path=='/health':
                 data={'service':'spyder-root','version':1,'server_id':self.server.root.server_id}
+            elif self.command=='POST' and self.path in WALLET_PATHS:
+                if len(self.headers.get_all('Authorization',[]))!=1:raise Rejected('unauthorized',401)
+                with self.server.root.lock:data=self.server.root.wallet_notifications(self.headers,self.path,body)
             else:
                 self.server.root.authorize(self.headers,self.command,self.path,body)
                 data=self.server.root.handle(self.command,self.path,body)
@@ -299,17 +440,22 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--home',required=True);p.add_argument('--engine',required=True);p.add_argument('--owner-public-key');p.add_argument('--init-only',action='store_true');a=p.parse_args()
     if a.owner_public_key:initialize(a.home,a.owner_public_key)
     if a.init_only:return
-    root=RootService(a.home,a.engine)
     # A per-home process lock prevents two services from sharing validator journals.
     import fcntl
     lockfile=open(Path(a.home)/'service.lock','a');fcntl.flock(lockfile,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    root=RootService(a.home,a.engine)
     if (root.home/'autostart').exists():
         try:root.start()
         except Rejected as exc:root.log('network/autostart',exc.code)
     server=Server(('127.0.0.1',29100),Handler);server.root=root
     def quit_service(*_):raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM,quit_service)
+    worker=threading.Thread(target=root.monitor,daemon=True);worker.start()
+    delivery=threading.Thread(target=root.deliver_notifications,daemon=True);delivery.start()
     try:server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:pass
-    finally:server.server_close();root.close()
+    finally:
+        root.monitor_stop.set();server.server_close();worker.join(timeout=3);delivery.join(timeout=3)
+        with root.lock:root.close()
+        if not worker.is_alive() and not delivery.is_alive():root.notifications.close();root.db.close()
 if __name__=='__main__':main()

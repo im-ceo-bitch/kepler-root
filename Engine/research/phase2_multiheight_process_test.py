@@ -9,32 +9,14 @@ from __future__ import annotations
 import concurrent.futures
 import json
 from pathlib import Path
-import socket
+from loopback_test_ports import allocate_group, require_no_quorum_exit
 import subprocess
 import sys
 import tempfile
 
 
-def base_port():
-    for _ in range(128):
-        with socket.socket() as s:
-            s.bind(('127.0.0.1', 0))
-            base = s.getsockname()[1]
-        if base >= 65000 or base < 1024:
-            continue
-        held = []
-        try:
-            for n in range(4):
-                s = socket.socket()
-                s.bind(('127.0.0.1', base + n))
-                held.append(s)
-            return base
-        except OSError:
-            pass
-        finally:
-            for s in held:
-                s.close()
-    raise RuntimeError('unable to reserve four test ports')
+def base_port() -> int:
+    return allocate_group()
 
 
 def peer_process_timeout(height: int) -> int:
@@ -48,9 +30,11 @@ def peer_process_timeout(height: int) -> int:
 def exercise(binary: Path, root: Path, members, height: int, should_succeed: bool,
              expect_round_change: bool = False):
     port = base_port()
-    procs = [subprocess.Popen([str(binary), str(i), str(port), str(root), str(height)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in members]
+    procs = []
     try:
+        for i in members:
+            procs.append(subprocess.Popen([str(binary), str(i), str(port), str(root), str(height)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as executor:
             futures = [executor.submit(p.communicate, timeout=peer_process_timeout(height)) for p in procs]
             output = []
@@ -86,6 +70,7 @@ def exercise(binary: Path, root: Path, members, height: int, should_succeed: boo
                             'timeout-00000000000000000001-0000000.bin').is_file(), \
                            'no locally signed round-zero timeout journal'
             else:
+                require_no_quorum_exit(idx, process.returncode, stdout, stderr)
                 assert not any(p.is_file() for p in proofs), f'insufficient quorum committed {idx}'
         if should_succeed:
             assert len(fingerprints) == 1, f'validator histories diverge: {fingerprints}'

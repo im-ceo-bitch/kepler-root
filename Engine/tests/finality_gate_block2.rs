@@ -594,3 +594,94 @@ mod advanced_block2_certified_node {
         assert_eq!(recovered.journal.ledger.state_root(), state_root);
     }
 }
+
+// Native transport gate: a node more than the ordinary 16-block gossip window
+// behind must retrieve and independently verify every missing record. Only
+// deterministic test keys and temporary journals are used. No real Devnet.
+#[test]
+fn native_catchup_beyond_gossip_window_replays_every_certificate() {
+    use std::{
+        net::TcpListener,
+        process::{Child, Command},
+        thread,
+        time::{Duration, Instant},
+    };
+    struct Children(Vec<Child>);
+    impl Drop for Children {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    let root = Scratch::new();
+    let (genesis, set, keys) = fixture();
+    let source = root.0.join("source");
+    let lagging = root.0.join("lagging");
+    let target = 20;
+    {
+        let mut journal =
+            FinalityJournal::open(source.join("certified"), genesis.clone(), set.clone()).unwrap();
+        for _ in 0..target {
+            let proof = evidence(&root, &journal.ledger, &set, &keys, 3);
+            journal.append(proof).unwrap();
+        }
+    }
+    let listeners: Vec<_> = (0..2)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let addresses: Vec<_> = listeners.iter().map(|s| s.local_addr().unwrap()).collect();
+    drop(listeners);
+    let mut children = Children(Vec::new());
+    for (index, directory) in [&source, &lagging].into_iter().enumerate() {
+        let cfg = serde_json::json!({
+            "genesis": genesis, "validators": set,
+            "key_hex": hex::encode(keys[if index == 0 { 0 } else { 3 }].to_bytes()),
+            "directory": directory,
+            "listen": addresses[index], "peers": [addresses[1-index]],
+            "target_height": if index == 0 { 100 } else { target },
+            "timeout_ms": 4000, "duration_ms": 120000
+        });
+        let config = root.0.join(format!("catchup-config-{index}.json"));
+        fs::write(&config, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let log = fs::File::create(root.0.join(format!("catchup-{index}.log"))).unwrap();
+        children.0.push(
+            Command::new(env!("CARGO_BIN_EXE_spider-validator"))
+                .arg(config)
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        );
+    }
+    let started = Instant::now();
+    loop {
+        assert!(children.0[0].try_wait().unwrap().is_none(), "source stopped");
+        if let Some(status) = children.0[1].try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "catch-up failed: {}",
+                fs::read_to_string(root.0.join("catchup-1.log")).unwrap()
+            );
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(100),
+            "catch-up deadline: {}",
+            fs::read_to_string(root.0.join("catchup-1.log")).unwrap()
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    drop(children);
+    let a = FinalityJournal::open(source.join("certified"), genesis.clone(), set.clone()).unwrap();
+    let b = FinalityJournal::open(lagging.join("certified"), genesis, set).unwrap();
+    assert_eq!(b.ledger.height(), target);
+    for height in 1..=target {
+        assert_eq!(
+            a.evidence_at(height).unwrap().proposal.block.hash,
+            b.evidence_at(height).unwrap().proposal.block.hash
+        );
+    }
+    assert_eq!(a.ledger.state_root(), b.ledger.state_root());
+}

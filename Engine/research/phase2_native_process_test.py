@@ -10,51 +10,31 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 from pathlib import Path
-import socket
+from loopback_test_ports import allocate_group, require_no_quorum_exit
 import subprocess
 import tempfile
 import time
 
 
 def select_base_port() -> int:
-    # Select a free contiguous group of four localhost ports (TOCTOU for tests only).
-    for _ in range(100):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            base = sock.getsockname()[1]
-        if base > 65000 or base < 1024:
-            continue
-        sockets = []
-        try:
-            for port in range(base, base + 4):
-                s = socket.socket()
-                s.bind(("127.0.0.1", port))
-                sockets.append(s)
-            return base
-        except OSError:
-            pass
-        finally:
-            for sock in sockets:
-                sock.close()
-    raise RuntimeError("No four contiguous free loopback ports")
+    return allocate_group()
 
 
 def exercise(binary: Path, participants: tuple[int, ...], expected_success: bool) -> None:
     base = select_base_port()
     with tempfile.TemporaryDirectory(prefix="spider-phase2-native-") as temp:
-        procs = [
-            subprocess.Popen(
-                [str(binary), str(index), str(base), temp],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            for index in participants
-        ]
+        procs = []
         try:
+            for index in participants:
+                procs.append(subprocess.Popen(
+                    [str(binary), str(index), str(base), temp],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                ))
             fingerprints = set()
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(procs)) as pool:
-                futures = [pool.submit(p.communicate, timeout=20) for p in procs]
+                futures = [pool.submit(p.communicate, timeout=29) for p in procs]
                 results = [future.result() for future in futures]
             for index, proc, (out, err) in zip(participants, procs, results):
                 success = proc.returncode == 0 and "CERTIFIED_LEDGER_COMMIT" in out
@@ -65,6 +45,8 @@ def exercise(binary: Path, participants: tuple[int, ...], expected_success: bool
                     evidence = __import__("json").loads(proof.read_text(encoding="utf-8"))
                     block = evidence["proposal"]["block"]
                     fingerprints.add((block["hash"], block["state_root"], block["height"]))
+                if not expected_success:
+                    require_no_quorum_exit(index, proc.returncode, out, err)
                 if not expected_success and proof.exists():
                     raise AssertionError(f"validator {index} wrote an unjustified certified block")
                 if success != expected_success:

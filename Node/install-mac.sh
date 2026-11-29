@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 # Usage: bash Node/install-mac.sh PUBLIC_OWNER_KEY
 [[ "$(uname -s)" == Darwin ]] || { echo 'Run this installer on your Mac.'; exit 1; }
 OWNER_KEY="${1:-}"
@@ -15,27 +16,52 @@ done
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$HOME/Library/Application Support/SpyderRoot"
 SERVICE_PLIST="$HOME/Library/LaunchAgents/com.spyder.root.node.plist"
+# Full native admission before replacing an installed runtime.
+bash "$SOURCE/ci/verify_engine_build.sh"
 # Build before replacing an installed runtime. This does not rewrite any ledger.
 cargo build --manifest-path "$SOURCE/Engine/Cargo.toml" --locked --release --bin spider-validator --bin spider-root-validate
 mkdir -p "$DEST" "$DEST/logs" "$HOME/Library/LaunchAgents"
 chmod 700 "$DEST" "$DEST/logs"
-"$PYTHON_BIN" -m venv "$DEST/venv"
-"$DEST/venv/bin/pip" install -r "$SOURCE/Node/requirements.txt"
+VENV="$DEST/venv-$(date +%Y%m%d-%H%M%S)-$$"
+"$PYTHON_BIN" -m venv "$VENV"
+"$VENV/bin/pip" install -r "$SOURCE/Node/requirements.txt"
+"$VENV/bin/python" -m unittest discover -s "$SOURCE/Node/tests"
+"$VENV/bin/python" -m unittest discover -s "$SOURCE/Engine/gateway/tests"
+"$VENV/bin/python" -m unittest discover -s "$SOURCE/Engine/testnet/tests"
+"$VENV/bin/python" -m unittest discover -s "$SOURCE/Engine/research/tests"
+"$VENV/bin/python" -m unittest discover -s "$SOURCE/ci/tests"
+"$VENV/bin/python" "$SOURCE/ci/verify.py"
+# Isolated end-to-end acceptance must pass BEFORE stopping the existing network.
+mkdir -p "$DEST/acceptance"
+ACCEPTANCE="$(mktemp -d "$DEST/acceptance/admission-XXXXXXXX")"
+"$VENV/bin/python" "$SOURCE/Engine/testnet/acceptance.py" --directory "$ACCEPTANCE/run" --binary "$SOURCE/Engine/target/release/spider-validator" --base-port 28600 --timeout 180
 # Check owner compatibility before changing the running service.
-"$DEST/venv/bin/python" "$SOURCE/Node/service.py" --home "$DEST/data" --engine "$DEST/runtime/Engine" --owner-public-key "$OWNER_KEY" --init-only
-if [[ -f "$SERVICE_PLIST" ]]; then launchctl bootout "gui/$(id -u)" "$SERVICE_PLIST" 2>/dev/null || true; fi
-mkdir -p "$DEST/runtime/Engine/target/release" "$DEST/runtime/Engine/gateway" "$DEST/runtime/Engine/testnet" "$DEST/runtime/Node"
-cp "$SOURCE/Engine/target/release/spider-validator" "$DEST/runtime/Engine/target/release/"
-cp "$SOURCE/Engine/target/release/spider-root-validate" "$DEST/runtime/Engine/target/release/"
-cp "$SOURCE/Engine/gateway/spider_wallet_gateway.py" "$DEST/runtime/Engine/gateway/"
-cp "$SOURCE/Engine/testnet/local_testnet.py" "$DEST/runtime/Engine/testnet/"
-cp "$SOURCE/Node/service.py" "$SOURCE/Node/consensus.py" "$DEST/runtime/Node/"
-export ROOT_INSTALL_DEST="$DEST" ROOT_INSTALL_PLIST="$SERVICE_PLIST"
+"$VENV/bin/python" "$SOURCE/Node/service.py" --home "$DEST/data" --engine "$DEST/runtime/Engine" --owner-public-key "$OWNER_KEY" --init-only
+RUNTIME="$DEST/runtime-candidate-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$RUNTIME/Engine/target/release" "$RUNTIME/Engine/gateway" "$RUNTIME/Engine/testnet" "$RUNTIME/Node"
+cp "$SOURCE/Engine/target/release/spider-validator" "$RUNTIME/Engine/target/release/"
+cp "$SOURCE/Engine/target/release/spider-root-validate" "$RUNTIME/Engine/target/release/"
+cp "$SOURCE/Engine/gateway/spider_wallet_gateway.py" "$RUNTIME/Engine/gateway/"
+cp "$SOURCE/Engine/testnet/local_testnet.py" "$RUNTIME/Engine/testnet/"
+cp "$SOURCE/Node/service.py" "$SOURCE/Node/consensus.py" "$SOURCE/Node/notifications.py" "$SOURCE/Node/supervisor.py" "$RUNTIME/Node/"
+if launchctl print "gui/$(id -u)/com.spyder.root.node" >/dev/null 2>&1; then
+  launchctl bootout "gui/$(id -u)/com.spyder.root.node"
+fi
+if [[ -d "$DEST/data/network" ]]; then
+  # No destructive recovery or automated rollback. Refuse to replace runtime
+  # if the old service/ports are active or a verified backup cannot be made.
+  "$VENV/bin/python" "$SOURCE/Node/backup_local.py" --home "$DEST/data" --target "$DEST/backups"
+fi
+# Keep old runtime for source comparison; do NOT automatically launch it or
+# restore signing state after the replacement has signed anything.
+if [[ -e "$DEST/runtime" ]]; then mv "$DEST/runtime" "$DEST/runtime-previous-$(date +%Y%m%d-%H%M%S)-$$"; fi
+mv "$RUNTIME" "$DEST/runtime"
+export ROOT_INSTALL_DEST="$DEST" ROOT_INSTALL_PLIST="$SERVICE_PLIST" ROOT_INSTALL_VENV="$VENV"
 "$PYTHON_BIN" - <<'PY'
 import os,plistlib
 from pathlib import Path
 root=Path(os.environ['ROOT_INSTALL_DEST']);p=Path(os.environ['ROOT_INSTALL_PLIST'])
-value={'Label':'com.spyder.root.node','ProgramArguments':[str(root/'venv/bin/python'),str(root/'runtime/Node/service.py'),'--home',str(root/'data'),'--engine',str(root/'runtime/Engine')],
+value={'Label':'com.spyder.root.node','ProgramArguments':[str(Path(os.environ['ROOT_INSTALL_VENV'])/'bin/python'),str(root/'runtime/Node/service.py'),'--home',str(root/'data'),'--engine',str(root/'runtime/Engine')],
  'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':15,'AbandonProcessGroup':False,
  'StandardOutPath':str(root/'logs/service.log'),'StandardErrorPath':str(root/'logs/service-error.log'),'Umask':63}
 p.write_bytes(plistlib.dumps(value));p.chmod(0o600)

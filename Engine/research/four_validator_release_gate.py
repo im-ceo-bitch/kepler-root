@@ -13,33 +13,14 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
-import socket
+from loopback_test_ports import allocate_group, require_no_quorum_exit
 import subprocess
 import tempfile
 import time
 
 
 def unused_ports() -> int:
-    # Best effort test port allocation, not a production allocator.
-    for _ in range(128):
-        with socket.socket() as candidate:
-            candidate.bind(("127.0.0.1", 0))
-            base = candidate.getsockname()[1]
-        if not 1000 < base < 65000:
-            continue
-        held = []
-        try:
-            for index in range(4):
-                sock = socket.socket()
-                sock.bind(("127.0.0.1", base + index))
-                held.append(sock)
-            return base
-        except OSError:
-            continue
-        finally:
-            for sock in held:
-                sock.close()
-    raise RuntimeError("no free group of four loopback test ports")
+    return allocate_group()
 
 
 def evidence_path(root: Path, index: int, height: int) -> Path:
@@ -84,11 +65,13 @@ def run_members(binary: Path, root: Path, indices: tuple[int, ...],
     elif timeout < minimum_timeout:
         raise ValueError('test harness timeout must exceed the peer deadline')
     port = unused_ports()
-    processes = [(index, subprocess.Popen(
-        [str(binary), str(index), str(port), str(root), str(height)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )) for index in indices]
+    processes = []
     try:
+        for index in indices:
+            processes.append((index, subprocess.Popen(
+                [str(binary), str(index), str(port), str(root), str(height)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )))
         with ThreadPoolExecutor(max_workers=len(processes)) as pool:
             futures = [(index, proc, pool.submit(proc.communicate, timeout=timeout))
                        for index, proc in processes]
@@ -114,6 +97,8 @@ def run_members(binary: Path, root: Path, indices: tuple[int, ...],
                 )
             if expected_commit and not evidence_path(root, index, height).is_file():
                 raise AssertionError(f"validator {index} committed without durable evidence")
+            if not expected_commit:
+                require_no_quorum_exit(index, proc.returncode, out, err)
             if not expected_commit and evidence_path(root, index, 1).exists():
                 raise AssertionError(f"validator {index} finalized with fewer than 3 of 4")
         if expected_commit:
@@ -162,6 +147,8 @@ def exercise(binary: Path, output: Path) -> None:
     )
     if result.returncode == 0 or "CERTIFIED_LEDGER_COMMIT" in result.stdout:
         raise AssertionError("corrupt certified evidence was accepted on restart")
+    if result.returncode != 1 or "missing field `proposal`" not in result.stderr:
+        raise AssertionError(f"corruption gate failed for unrelated reason: {result.stderr[-1500:]}")
     if time.monotonic() - started > 7:
         raise AssertionError("corrupt evidence did not fail closed before network timeout")
     print("PASS 4 local Rust processes: height agreement, 3+1 crash replay, leader loss")

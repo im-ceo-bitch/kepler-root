@@ -408,6 +408,25 @@ private struct RootConsole: View {
                 metric("RPC-шлюз", root.connected ? root.status.map { $0.gateway_running ? "Запущен" : "Остановлен" } ?? "—" : "—", "network")
                 metric("Диск", root.connected ? root.status.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0.free_bytes), countStyle: .file) } ?? "—" : "—", "internaldrive")
             }
+            if let notifications = root.status?.notifications {
+                RootPanel("Уведомления") {
+                    LabeledContent("APNs", value: notifications.configured ? "Конфигурация обнаружена" : "Не настроен")
+                    LabeledContent("Подписки", value: notifications.subscriptions.map { String($0) } ?? "—")
+                    LabeledContent("Очередь", value: notifications.queued.map { String($0) } ?? "—")
+                    LabeledContent("Принято APNs", value: String(notifications.accepted_this_run))
+                    if let error = notifications.last_error {
+                        Text(error).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let resources = root.status?.resources, !resources.isEmpty {
+                RootPanel("Ресурсы узлов") {
+                    ForEach(resources) { sample in
+                        LabeledContent(sample.name, value: String(format: "%.1f%% CPU · %@", sample.cpu_pct, ByteCountFormatter.string(fromByteCount: Int64(clamping: sample.rss_bytes), countStyle: .memory)))
+                    }
+                    Text("Последнее измерение сервиса").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             RootPanel("Тестовые SPD") {
                 Text(root.account.map { formatSPD($0.balances["SPD", default: 0]) + " SPD" } ?? "— SPD").font(.title.weight(.semibold)).monospacedDigit()
                 Text("Доступно в казначействе").font(.caption).foregroundStyle(.secondary)
@@ -532,6 +551,11 @@ private struct RootConsole: View {
                             if let node = root.status?.consensus?.nodes.first(where: { $0.id == validator.id }) {
                                 Text("RPC: \(node.state == "responding" ? "отвечает" : node.state == "mismatch" ? "расхождение" : "недоступен") · блок \(node.height.map { String($0) } ?? "—")").font(.caption).foregroundStyle(.secondary)
                             }
+                            if root.connected, let node = root.status?.consensus?.nodes.first(where: { $0.id == validator.id }) {
+                                if let rpc = node.status_rpc { Text("Status: \(rpc.label)").font(.caption).foregroundStyle(.secondary) }
+                                if let rpc = node.block_rpc { Text("Block: \(rpc.label)").font(.caption).foregroundStyle(.secondary) }
+                            }
+                            if root.connected, let code = validator.exit_code { Text("Код завершения: \(code)").font(.caption).foregroundStyle(.secondary) }
                             if let keys = root.status?.manifest?.validator_keys, keys.indices.contains(validator.id) {
                                 Text(String(keys[validator.id].prefix(16)) + "…").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                             }

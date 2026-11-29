@@ -2,11 +2,11 @@
 //! verified FinalityJournal state. Never serves the LocalNode simulator state.
 //! No transaction broadcast, coin issuance, signing keys, TLS, or public RPC.
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -219,9 +219,21 @@ fn answer(method: &str, path: &str, journal: &FinalityJournal) -> (u16, Value) {
 }
 
 fn read_http(stream: &mut TcpStream) -> Result<(String, String), String> {
+    let deadline = Instant::now()
+        + stream
+            .read_timeout()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(TIMEOUT);
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 1024];
     let end = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("HTTP request deadline exceeded".into());
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|e| e.to_string())?;
         let count = stream.read(&mut chunk).map_err(|e| e.to_string())?;
         if count == 0 {
             return Err("incomplete HTTP headers".into());
@@ -300,6 +312,22 @@ fn handle(stream: &mut TcpStream, journal: &SharedJournal) -> Result<(), String>
     stream.write_all(&body).map_err(|e| e.to_string())
 }
 
+// Response delivery is per-client transport, not a consensus operation.
+// A disconnected client must not terminate the validator via the caller's `?`.
+fn finish_live_response(stream: &mut impl Write, headers: &[u8], body: &[u8]) -> u64 {
+    if let Err(error) = stream
+        .write_all(headers)
+        .and_then(|()| stream.write_all(body))
+    {
+        eprintln!(
+            "validator wallet RPC response not delivered: {:?}",
+            error.kind()
+        );
+        return 0;
+    }
+    1
+}
+
 /// Serve an independent read against the ACTUAL running SpiderBFT reactor.
 /// This avoids opening its locked journal a second time, and prevents the
 /// wallet from silently observing an unrelated simulated/mirrored ledger.
@@ -317,20 +345,32 @@ pub fn poll_validator_wallet_rpc(listener: &TcpListener, reactor: &Reactor) -> R
     }
     let (mut stream, remote) = match listener.accept() {
         Ok(peer) => peer,
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(0),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(0),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::Interrupted
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            return Ok(0);
+        }
         Err(e) => return Err(e.to_string()),
     };
     if !remote.ip().is_loopback() {
-        return Err("remote wallet RPC client rejected".into());
+        eprintln!("remote wallet RPC client rejected");
+        return Ok(0);
     }
     // Enforce a short, bounded read so stalled wallet connections cannot
     // indefinitely delay a validator's BFT round timers.
-    stream
+    if let Err(error) = stream
         .set_read_timeout(Some(Duration::from_millis(100)))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_millis(100)))
-        .map_err(|e| e.to_string())?;
+        .and_then(|()| stream.set_write_timeout(Some(Duration::from_millis(100))))
+    {
+        eprintln!("validator wallet RPC socket setup failed: {:?}", error.kind());
+        return Ok(0);
+    }
     let (code, payload) = match read_http(&mut stream) {
         Ok((method, path)) => answer(&method, &path, reactor.certified_journal()),
         Err(error) => (400, json!({"error": error})),
@@ -347,11 +387,7 @@ pub fn poll_validator_wallet_rpc(listener: &TcpListener, reactor: &Reactor) -> R
         "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    stream
-        .write_all(headers.as_bytes())
-        .map_err(|e| e.to_string())?;
-    stream.write_all(&body).map_err(|e| e.to_string())?;
-    Ok(1)
+    Ok(finish_live_response(&mut stream, headers.as_bytes(), &body))
 }
 
 /// Runs a read-only, sequential loopback RPC. The source journal must already
@@ -478,6 +514,52 @@ mod tests {
             FinalityJournal::open(directory, genesis, validators).unwrap(),
             addr,
         )
+    }
+
+    // Deterministic fault injection at both response writes; no dependency on
+    // OS-specific TCP reset timing or a running devnet.
+    struct FailingWriter {
+        writes: usize,
+        fail_at: usize,
+        kind: io::ErrorKind,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            if self.writes == self.fail_at {
+                Err(io::Error::from(self.kind))
+            } else {
+                Ok(bytes.len())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn live_rpc_client_disconnect_is_not_a_validator_failure() {
+        for kind in [
+            io::ErrorKind::BrokenPipe,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::WouldBlock,
+        ] {
+            for fail_at in [1, 2] {
+                let mut client = FailingWriter {
+                    writes: 0,
+                    fail_at,
+                    kind,
+                };
+                assert_eq!(finish_live_response(&mut client, b"header", b"body"), 0);
+                assert_eq!(client.writes, fail_at);
+            }
+        }
+        let mut healthy = Vec::new();
+        assert_eq!(finish_live_response(&mut healthy, b"header", b"body"), 1);
+        assert_eq!(healthy, b"headerbody");
     }
 
     #[test]

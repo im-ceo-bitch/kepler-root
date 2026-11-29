@@ -3,10 +3,12 @@
 These tests do not execute the Rust network and do not prove BFT safety.
 """
 import importlib.util
+import sys
 from pathlib import Path
 import unittest
 
 RESEARCH = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RESEARCH))
 
 
 def load(name):

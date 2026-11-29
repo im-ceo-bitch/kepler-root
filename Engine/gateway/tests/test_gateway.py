@@ -137,6 +137,24 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.mock.received, [])
         self.assertEqual(self.state.queue.items(), [])
 
+    def test_repeat_rejection_keeps_original_pending(self):
+        body=json.dumps(TRANSFER).encode()
+        self.assertEqual(self.call('/v1/transactions',method='POST',data=body)[0],202)
+        self.mock.reject=True
+        self.assertEqual(self.call('/v1/transactions',method='POST',data=body)[0],503)
+        self.assertEqual(len(self.state.queue.items()),1)
+
+    def test_notification_forward_only_exact_authenticated_paths(self):
+        from unittest.mock import patch
+        with patch.object(self.state,'upstream',return_value=(200,{'status':'registered'})) as upstream:
+            path='/v1/notifications/register'
+            self.assertEqual(self.call(path,method='POST',data=b'{}',token=False)[0],401)
+            self.assertEqual(self.call(path+'?x=1',method='POST',data=b'{}')[0],404)
+            self.assertEqual(self.call('/admin/network/stop',method='POST',data=b'{}')[0],404)
+            self.assertEqual(self.call(path,method='POST',data=b'{}')[0],200)
+            upstream.assert_called_once_with(29100,'POST',path,b'{}')
+            self.assertFalse(self.state.queue.items())
+
     def test_upstream_rejection_removes_provisional_queue(self):
         self.mock.reject=True
         status, _ = self.call('/v1/transactions', method='POST', data=json.dumps(TRANSFER).encode())
