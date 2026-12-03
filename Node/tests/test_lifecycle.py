@@ -82,62 +82,116 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.root.lifecycle_error,'unclean_exit_check_journals')
 
     def test_real_gateway_exits_and_keeps_durable_queue(self):
-        import http.client, socket, sqlite3
+        """Run the real gateway entrypoint and stop-file protocol in-process.
+
+        The subprocess ordering/exit contract is tested with real children by
+        the other lifecycle tests. HTTP over TCP is tested in Engine/gateway.
+        This test must not depend on spawning a second Python interpreter or
+        on a runner's loopback routing/firewall to prove durable shutdown.
+        """
+        import http.client, socket, sqlite3, threading
         self.create()
-        # Bind all three ports together to avoid accidentally choosing duplicates.
-        sockets=[socket.socket() for _ in range(3)]
+        gw = self.gateway
+        db = self.root.home / 'gateway-test.sqlite3'
+        vector = json.loads((self.root.engine / 'test-vectors' / 'transfer-v1.json').read_text())
+        body = json.dumps({key: vector[key] for key in ('payload', 'public_key', 'signature')}).encode()
+        txid = gw.transaction_id(json.loads(body))
+        q = gw.DurableQueue(str(db))
         try:
-            for sock in sockets:sock.bind(('127.0.0.1',0))
-            listen,read,submit=[sock.getsockname()[1] for sock in sockets]
+            self.assertTrue(q.record(txid, body))
         finally:
-            for sock in sockets:sock.close()
-        db=self.root.home/'gateway-test.sqlite3'
-        q=self.gateway.DurableQueue(str(db));q.record('a'*64,b'{}');q.conn.close()
-        token_file=self.root.network/'gateway.token'
-        self.root.spawn('gateway',[sys.executable,str(self.root.gateway_script),'--listen-port',str(listen),
-            '--read-port',str(read),'--submit-port',str(submit),'--token-file',str(token_file),'--db',str(db)])
-        child = self.root.processes['gateway']
-        deadline = time.monotonic() + 30
-        last_error = 'gateway has not answered yet'
-        log_path = self.root.home / 'logs' / 'gateway.log'
+            q.conn.close()
 
-        def diagnostic():
-            # Test-only log, no production keys or state. Limit output size.
-            with log_path.open('rb') as log:
-                log.seek(max(0, log_path.stat().st_size - 4096))
-                tail = log.read().decode('utf-8', errors='replace')
-            return f'exit={child.poll()}, port={listen}, last={last_error}, log={tail}'
+        ready = threading.Event()
+        errors = []
+        servers = []
+        original_server = gw.Server
 
-        # http.client connects directly to loopback; urllib can consult macOS
-        # system proxy settings. Do not depend on runner proxy configuration.
-        # A live child alone is not readiness: require an actual HTTP 401.
-        while time.monotonic() < deadline:
-            if child.poll() is not None:
-                self.fail('Gateway exited before readiness: ' + diagnostic())
-            conn = http.client.HTTPConnection('127.0.0.1', listen, timeout=1.0)
+        class TestServer(original_server):
+            def __init__(self, addr, state):
+                # The kernel reserves an unused port atomically. The lifecycle
+                # assertion does not rely on connecting to that port.
+                super().__init__((addr[0], 0), state)
+                servers.append(self)
+
+            def handle_request(self):
+                # main() has created the DB, bound the server and started the
+                # replay worker before entering this real request loop.
+                ready.set()
+                return super().handle_request()
+
+        def run_gateway():
             try:
-                conn.request('GET', '/v1/status', headers={'Connection': 'close'})
-                with conn.getresponse() as response:
-                    status = response.status
-                    payload = response.read(4096)
-            except (OSError, http.client.HTTPException) as exc:
-                last_error = repr(exc)
-                time.sleep(.1)
-                continue
+                gw.main()
+            except BaseException as exc:
+                errors.append(exc)
+                ready.set()
+
+        args = [str(self.root.gateway_script), '--listen-port', '29080',
+                '--read-port', '28982', '--submit-port', '28981',
+                '--token-file', str(self.root.network / 'gateway.token'),
+                '--db', str(db)]
+        # The only mocked I/O is the unavailable validator upstream. Never send
+        # the fixture to an unrelated local service, even if the test is slow.
+        with patch.object(gw, 'Server', TestServer), \
+             patch.object(gw.State, 'upstream', side_effect=OSError('test upstream unavailable')), \
+             patch.object(sys, 'argv', args), \
+             patch.dict(os.environ, {'SPYDER_ROOT_STOP_FILE': str(self.root.gateway_stop)}):
+            old_umask = os.umask(0o077)
+            thread = threading.Thread(target=run_gateway, daemon=True)
+            try:
+                thread.start()
+                self.assertTrue(ready.wait(10), 'gateway did not enter its request loop')
+                self.assertFalse(errors, repr(errors))
+                self.assertTrue(thread.is_alive())
+                self.assertEqual(len(servers), 1)
+                server = servers[0]
+                self.assertGreater(server.server_port, 0)
+                self.assertTrue(server.state.queue.contains(txid))
+
+                # Exercise the actual HTTP handler, without an external TCP
+                # round-trip. socketpair is local IPC on both macOS and Linux.
+                client, accepted = socket.socketpair()
+                try:
+                    client.settimeout(5)
+                    accepted.settimeout(5)
+                    server.process_request(accepted, ('127.0.0.1', 0))
+                    client.sendall(b'GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
+                    response = http.client.HTTPResponse(client)
+                    try:
+                        response.begin()
+                        self.assertEqual(response.status, 401)
+                        self.assertEqual(json.loads(response.read()), {'error': 'unauthorized'})
+                    finally:
+                        response.close()
+                finally:
+                    client.close()
+                    accepted.close()
+
+                # The supervisor creates exactly the stop marker consumed by
+                # gateway.main(). Other tests cover the real child poll/exit
+                # ordering; this test covers the actual gateway cleanup path.
+                self.root.stop()
+                self.assertTrue(self.root.gateway_stop.is_file())
+                thread.join(10)
+                self.assertFalse(thread.is_alive(), 'gateway failed to drain and exit')
+                self.assertFalse(errors, repr(errors))
+                self.assertEqual(server.socket.fileno(), -1)
+                self.assertTrue(server.state.stop.is_set())
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    server.state.queue.conn.execute('SELECT 1')
             finally:
-                conn.close()
-            self.assertEqual(status, 401, diagnostic())
-            self.assertEqual(json.loads(payload), {'error': 'unauthorized'})
-            self.assertIsNone(child.poll(), diagnostic())
-            break
-        else:
-            self.fail('Gateway readiness timed out: ' + diagnostic())
-        self.root.stop()
-        self.finish(timeout=20)
-        self.assertEqual(child.returncode, 0, diagnostic())
-        connection=sqlite3.connect(db)
-        try:self.assertEqual(connection.execute('SELECT id,body FROM signed_pending').fetchall(),[('a'*64,b'{}')])
-        finally:connection.close()
+                if thread.is_alive():
+                    self.root.set_marker(self.root.gateway_stop, True)
+                    thread.join(10)
+                os.umask(old_umask)
+
+        connection = sqlite3.connect(db)
+        try:
+            self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+            self.assertEqual(connection.execute('SELECT id,body FROM signed_pending').fetchall(), [(txid, body)])
+        finally:
+            connection.close()
 
     def test_child_inherits_service_lease(self):
         import fcntl
