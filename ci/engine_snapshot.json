@@ -2,7 +2,7 @@
   "schema": 1,
   "upstream": "kepler-blockchain-main.zip plus spider-chain-testnet-source.zip (2026-11-24); original engine snapshot preserved",
   "chain_version": "0.5.2",
-  "note": "Exact-source parity digest only; not a signed upstream attestation or mainnet approval. Update after reviewing upstream changes. Local Block 02 RPC disconnect containment applied to src/block3/certified_rpc.rs; not exact upstream parity. Local research harness port allocator and fail-closed oracle hardening (Block 02). Local Block A transport deadlines, bounded catch-up and config checks; pending native verification. Block B: notification route allowlist and durable gateway retry protection; native admission pending. Local On-Demand Network: cooperative stop boundary, gateway drain and isolated native restart admission; native verification pending.",
+  "note": "Exact-source parity digest only; not a signed upstream attestation or mainnet approval. Update after reviewing upstream changes. Local Block 02 RPC disconnect containment applied to src/block3/certified_rpc.rs; not exact upstream parity. Local research harness port allocator and fail-closed oracle hardening (Block 02). Local Block A transport deadlines, bounded catch-up and config checks; pending native verification. Block B: notification route allowlist and durable gateway retry protection; native admission pending. Local On-Demand Network: cooperative stop boundary, gateway drain and isolated native restart admission; native verification pending. Loopback gateway binds numerically without reverse DNS lookup; lifecycle regression checks resolver independence.",
   "files": {
     "Cargo.lock": "3ebab7fd8c55e0b97e25fb93bc8a33c71c2fc5a9ab1502a84ce103d68d6831b2",
     "Cargo.toml": "c1f3178f15eeee5c1b9a7e89fa7c0197e7651693e3fbd33bbbe07418404a0b75",
@@ -12,7 +12,7 @@
     "gateway/block3_wallet_smoke.py": "fafdf633622af0de87de66e66a22ecd03b57a260aa2b252fa1cddbff62a0fa41",
     "gateway/requirements-ci.txt": "efc4e171b10e577a9126c7dd340d145798d6e43b2da8b3554aaa1468df39744e",
     "gateway/spider_mtls_relay.py": "e7408a49d28b3b4e6d99d92564cbd2d69679d095f09bdffc71224b514c4b78eb",
-    "gateway/spider_wallet_gateway.py": "4a1a283fd83574bfedc1abded76f69c75cf601a80be49b3f15f5c9e71c262e2f",
+    "gateway/spider_wallet_gateway.py": "62b8f1c639c8ec5d273fdc09f3fa7dccca9120f0b266e1472bb71549f1e97cfb",
     "gateway/tests/test_gateway.py": "d3a7a8c5af88c798665bdd74147d50bcc93fccabede0d9afaa2c764f38ff26ce",
     "gateway/tests/test_mtls.py": "4ed637fed80090b6887efb0d751e757843d5efc9147ca04f6c359c3183e2ec49",
     "gateway/tests/test_replay_fairness.py": "83332eedf9069bb077f8d0ddbaaee262a41be460f2114296927afc2b41abe4de",

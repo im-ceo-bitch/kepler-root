@@ -133,7 +133,9 @@ class LifecycleTests(unittest.TestCase):
                 '--db', str(db)]
         # The only mocked I/O is the unavailable validator upstream. Never send
         # the fixture to an unrelated local service, even if the test is slow.
-        with patch.object(gw, 'Server', TestServer), \
+        # A loopback server must not consult the system DNS resolver at bind.
+        with patch('socket.getfqdn', side_effect=AssertionError('unexpected reverse DNS')), \
+             patch.object(gw, 'Server', TestServer), \
              patch.object(gw.State, 'upstream', side_effect=OSError('test upstream unavailable')), \
              patch.object(sys, 'argv', args), \
              patch.dict(os.environ, {'SPYDER_ROOT_STOP_FILE': str(self.root.gateway_stop)}):
@@ -147,6 +149,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(len(servers), 1)
                 server = servers[0]
                 self.assertGreater(server.server_port, 0)
+                self.assertEqual(server.server_name, '127.0.0.1')
                 self.assertTrue(server.state.queue.contains(txid))
 
                 # Exercise the actual HTTP handler, without an external TCP

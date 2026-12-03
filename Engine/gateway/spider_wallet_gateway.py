@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from socketserver import TCPServer
 import stat
 import struct
 import threading
@@ -384,6 +385,14 @@ class Server(ThreadingHTTPServer):
             raise ValueError("gateway backend must be bound to loopback")
         super().__init__(addr, Handler)
         self.state = state
+
+    def server_bind(self):
+        # HTTPServer.server_bind() resolves getfqdn(host) after binding.
+        # This backend is loopback-only and does not need a DNS name. On
+        # macOS an unavailable resolver can delay startup by tens of seconds.
+        # Preserve TCPServer's socket options, bind and actual ephemeral port.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
