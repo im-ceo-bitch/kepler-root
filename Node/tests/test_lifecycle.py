@@ -16,8 +16,8 @@ class LifecycleTests(unittest.TestCase):
         self.root.spawn(name,[sys.executable,'-c',code])
         return self.root.processes[name]
 
-    def finish(self):
-        deadline=time.monotonic()+5
+    def finish(self, timeout=5):
+        deadline=time.monotonic()+timeout
         while self.root.stopping and time.monotonic()<deadline:
             self.root.advance_stop();time.sleep(.03)
         self.assertFalse(self.root.stopping)
@@ -82,7 +82,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.root.lifecycle_error,'unclean_exit_check_journals')
 
     def test_real_gateway_exits_and_keeps_durable_queue(self):
-        import socket, sqlite3, urllib.request, urllib.error
+        import http.client, socket, sqlite3
         self.create()
         # Bind all three ports together to avoid accidentally choosing duplicates.
         sockets=[socket.socket() for _ in range(3)]
@@ -96,14 +96,45 @@ class LifecycleTests(unittest.TestCase):
         token_file=self.root.network/'gateway.token'
         self.root.spawn('gateway',[sys.executable,str(self.root.gateway_script),'--listen-port',str(listen),
             '--read-port',str(read),'--submit-port',str(submit),'--token-file',str(token_file),'--db',str(db)])
-        child=self.root.processes['gateway'];deadline=time.monotonic()+5
-        while True:
-            try:urllib.request.urlopen(f'http://127.0.0.1:{listen}/v1/status',timeout=.2)
-            except urllib.error.HTTPError as exc:
-                self.assertEqual(exc.code,401);break
-            except OSError:
-                self.assertIsNone(child.poll());self.assertLess(time.monotonic(),deadline);time.sleep(.03)
-        self.root.stop();self.finish();self.assertEqual(child.returncode,0)
+        child = self.root.processes['gateway']
+        deadline = time.monotonic() + 30
+        last_error = 'gateway has not answered yet'
+        log_path = self.root.home / 'logs' / 'gateway.log'
+
+        def diagnostic():
+            # Test-only log, no production keys or state. Limit output size.
+            with log_path.open('rb') as log:
+                log.seek(max(0, log_path.stat().st_size - 4096))
+                tail = log.read().decode('utf-8', errors='replace')
+            return f'exit={child.poll()}, port={listen}, last={last_error}, log={tail}'
+
+        # http.client connects directly to loopback; urllib can consult macOS
+        # system proxy settings. Do not depend on runner proxy configuration.
+        # A live child alone is not readiness: require an actual HTTP 401.
+        while time.monotonic() < deadline:
+            if child.poll() is not None:
+                self.fail('Gateway exited before readiness: ' + diagnostic())
+            conn = http.client.HTTPConnection('127.0.0.1', listen, timeout=1.0)
+            try:
+                conn.request('GET', '/v1/status', headers={'Connection': 'close'})
+                with conn.getresponse() as response:
+                    status = response.status
+                    payload = response.read(4096)
+            except (OSError, http.client.HTTPException) as exc:
+                last_error = repr(exc)
+                time.sleep(.1)
+                continue
+            finally:
+                conn.close()
+            self.assertEqual(status, 401, diagnostic())
+            self.assertEqual(json.loads(payload), {'error': 'unauthorized'})
+            self.assertIsNone(child.poll(), diagnostic())
+            break
+        else:
+            self.fail('Gateway readiness timed out: ' + diagnostic())
+        self.root.stop()
+        self.finish(timeout=20)
+        self.assertEqual(child.returncode, 0, diagnostic())
         connection=sqlite3.connect(db)
         try:self.assertEqual(connection.execute('SELECT id,body FROM signed_pending').fetchall(),[('a'*64,b'{}')])
         finally:connection.close()
