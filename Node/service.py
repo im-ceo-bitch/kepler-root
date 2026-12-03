@@ -47,6 +47,16 @@ class RootService:
         except (OSError,ValueError,sqlite3.Error):self.notifications=UnavailableNotifications()
         self.resources=[];self.resource_samples=0;self.log_offsets={};self.restart_attempts={};self.restart_after={}
         self.monitor_stop = threading.Event()
+        self.desired_running=False
+        self.stopping=False
+        self.restart_pending=False
+        self.lifecycle_error=None
+        self.stop_started=None
+        self.service_lock_fd=None
+        self.auto_marker=self.home/'auto-start-enabled'
+        self.gateway_stop=self.home/'stop-gateway'
+        self.validator_stop=self.home/'stop-validators'
+        self.stop_live_names=set()
         self.gateway_script=self.engine/'gateway/spider_wallet_gateway.py'
         # Same read-only block verification as the Blockchain acceptance tool.
         sys.path.insert(0,str(self.engine/'testnet'))
@@ -85,15 +95,28 @@ class RootService:
     def consensus(self):
         return snapshot(self.manifest(),read_all_detailed,self.verify_block)
     def status(self):
-        manifest=self.manifest();chain=self.rpc('/v1/status') if manifest else None
+        self.advance_stop()
+        manifest=self.manifest();chain=self.rpc('/v1/status') if manifest and self.desired_running and not self.stopping else None
         if chain and (chain.get('genesis_hash')!=manifest['genesis_hash'] or chain.get('chain_id')!='spider-devnet-1'):
             raise Rejected('gateway_network_mismatch',502)
-        consensus=self.consensus()
+        consensus=self.consensus() if self.desired_running and not self.stopping else snapshot(manifest,lambda _: [None]*4,self.verify_block)
         pending=self.pending_state(chain,consensus)
+        live=[self.process_status(i) for i in range(4)]
+        count=sum(v['running'] for v in live)
+        gateway=self.is_running('gateway')
+        if self.stopping: lifecycle='stopping'
+        elif not self.desired_running: lifecycle='offline' if not count and not gateway else 'degraded'
+        elif count==4 and gateway: lifecycle='ready' if consensus['state']=='agreed' and chain is not None else 'recovering'
+        else: lifecycle='degraded'
+        active_pids={p.pid for p in self.processes.values() if p.poll() is None}
+        resources=[r for r in self.resources if r['pid'] in active_pids]
         return {'consensus':consensus,'pending':pending,'server_id':self.server_id,'configured':bool(manifest),'manifest':manifest,'chain':chain,
-                'validators':[self.process_status(i) for i in range(4)],
-                'gateway_running':self.is_running('gateway'),'desired_running':(self.home/'autostart').exists(),
-                'free_bytes':shutil.disk_usage(self.home).free,'notifications':self.notifications.status(),'resources':self.resources}
+                'validators':live,
+                'gateway_running':gateway,'desired_running':self.desired_running,
+                'lifecycle_version':1,'lifecycle':lifecycle,'auto_start':self.auto_marker.is_file(),
+                'restart_pending':self.restart_pending,'lifecycle_error':self.lifecycle_error,
+                'stop_seconds':int(time.monotonic()-self.stop_started) if self.stop_started is not None else None,
+                'free_bytes':shutil.disk_usage(self.home).free,'notifications':self.notifications.status(),'resources':resources}
     def pending_state(self,chain=None,consensus=None):
         row=self.db.execute('SELECT payload FROM pending WHERE singleton=1').fetchone()
         if not row:return None
@@ -120,6 +143,7 @@ class RootService:
             txid=module.transaction_id(b)
             if b['payload']['sender']!=m['treasury'] or b['payload']['asset_id']!='SPD' or b['payload']['chain_id']!=m['chain_id']:raise ValueError()
         except Exception:raise Rejected('invalid_treasury_signature',422)
+        if not self.desired_running or self.stopping:raise Rejected('network_not_running',503)
         health=self.consensus()
         if health['state']!='agreed':raise Rejected('four_validator_agreement_required',503)
         current=self.pending_state(consensus=health)
@@ -188,7 +212,12 @@ class RootService:
         handle=log.open('ab');os.chmod(log,0o600)
         self.log_offsets[name]=log.stat().st_size
         try:
-            process=subprocess.Popen(args,stdout=handle,stderr=handle,stdin=subprocess.DEVNULL,start_new_session=False)
+            env=dict(os.environ)
+            env['SPYDER_ROOT_STOP_FILE']=str(self.gateway_stop if name=='gateway' else self.validator_stop)
+            # Inherit the per-home lock. If the supervisor dies before its children,
+            # a new supervisor and offline backup cannot race the old signers.
+            fds=() if self.service_lock_fd is None else (self.service_lock_fd,)
+            process=subprocess.Popen(args,stdout=handle,stderr=handle,stdin=subprocess.DEVNULL,start_new_session=False,env=env,pass_fds=fds)
         except OSError:
             handle.close()
             self.log('process/'+name,'spawn_failed')
@@ -239,42 +268,100 @@ class RootService:
                             raise ValueError('missing/unsafe persisted validator state')
         except (OSError,ValueError):raise Rejected('persisted_validator_state_missing_or_unsafe',409)
         return m
+    def set_marker(self,path,enabled):
+        if enabled:private_write(path,b'1')
+        else:path.unlink(missing_ok=True)
+        fd=os.open(self.home,os.O_RDONLY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    def set_autostart(self,enabled):
+        if type(enabled) is not bool:raise Rejected('invalid_autostart')
+        if self.stopping:raise Rejected('network_stopping',409)
+        if enabled and not self.manifest():raise Rejected('create_network_first',409)
+        self.set_marker(self.auto_marker,enabled)
+        return {'status':'autostart_enabled' if enabled else 'autostart_disabled'}
     def start(self):
+        if self.stopping:raise Rejected('network_stopping',409)
         manifest=self.validate_network()
         validator=self.engine/'target/release/spider-validator'
         if not validator.is_file():raise Rejected('install_node_runtime_first',503)
+        if not any(self.is_running(n) for n in self.processes):
+            self.set_marker(self.gateway_stop,False)
+            self.set_marker(self.validator_stop,False)
+        elif self.gateway_stop.exists() or self.validator_stop.exists():
+            raise Rejected('network_stopping',409)
         marker=self.network/'started-genesis'
         if not marker.exists():
-            # Persist the initialization intent before launching a signer.
-            # Interrupted first startup is deliberately not silently reset.
+            # Persist initialization intent before launching a signer.
             try:
                 private_write(marker,manifest['genesis_hash'].encode())
                 fd=os.open(self.network,os.O_RDONLY)
                 try:os.fsync(fd)
                 finally:os.close(fd)
             except OSError:raise Rejected('network_start_marker_not_durable',503)
-        for i in range(4):
-            name='validator-'+str(i)
-            self.restart_attempts.pop(name,None);self.restart_after.pop(name,None)
-            self.spawn(name,[str(validator),str(self.network/(name+'.json'))])
-        self.spawn('gateway',[sys.executable,str(self.gateway_script),'--token-file',str(self.network/'gateway.token'),'--db',str(self.network/'pending.sqlite3')])
-        private_write(self.home/'autostart',b'1')
+        self.desired_running=True
+        self.lifecycle_error=None
+        try:
+            for i in range(4):
+                name='validator-'+str(i)
+                if not self.is_running(name):
+                    self.restart_attempts.pop(name,None);self.restart_after.pop(name,None)
+                    self.spawn(name,[str(validator),str(self.network/(name+'.json'))])
+            self.spawn('gateway',[sys.executable,str(self.gateway_script),'--token-file',str(self.network/'gateway.token'),'--db',str(self.network/'pending.sqlite3')])
+            self.set_marker(self.home/'autostart',True) # legacy recovery evidence; not the new auto-start preference
+        except (Rejected,OSError):
+            self.stop();self.lifecycle_error='process_spawn_failed';raise
         return {'status':'starting'}
-    def stop(self,preserve_desired=False):
-        if not preserve_desired:(self.home/'autostart').unlink(missing_ok=True)
-        for p in self.processes.values():
-            if p.poll() is None:p.terminate()
-        deadline=time.monotonic()+6
-        for p in self.processes.values():
-            try:p.wait(timeout=max(0,deadline-time.monotonic()))
-            except subprocess.TimeoutExpired:p.kill()
-        for p in self.processes.values():p.wait()
+    def stop(self,preserve_desired=False,restart=False):
+        # Deliberate STOP persists across logins, including after an earlier
+        # auto-start opt-in. Restart preserves that preference.
+        self.desired_running=False
+        self.restart_pending=restart
+        if not preserve_desired and not restart:
+            self.set_marker(self.auto_marker,False)
+            # Keep the legacy start marker as historical recovery evidence.
+        self.set_marker(self.gateway_stop,True)
+        if not self.stopping:
+            self.stop_started=time.monotonic()
+            self.stop_live_names={n for n in self.processes if self.is_running(n)}
+            self.lifecycle_error=None
+        self.stopping=True
+        self.advance_stop()
+        return {'status':'restarting' if restart else 'stopping' if self.stopping else 'stopped'}
+    def advance_stop(self):
+        # Never kill a signer to meet a UI timeout. First drain the gateway,
+        # then request each Rust loop to exit between reactor operations.
+        if not self.stopping:return
+        if self.is_running('gateway'):return
+        if not self.validator_stop.is_file():self.set_marker(self.validator_stop,True)
+        if any(self.is_running(n) for n in self.processes):return
+        unclean=False
+        for name,p in self.processes.items():
+            code=p.poll()
+            if code not in (0,None):
+                self.log('process/'+name,'exit_'+str(code))
+                if name in self.stop_live_names:unclean=True
         for h in self.handles.values():h.close()
-        self.processes.clear();self.handles.clear()
-        return {'status':'stopped'}
+        self.processes.clear();self.handles.clear();self.resources=[]
+        self.stopping=False;self.stop_started=None
+        restart=self.restart_pending;self.restart_pending=False
+        if unclean:
+            self.lifecycle_error='unclean_exit_check_journals'
+            self.log('network/stop',self.lifecycle_error)
+            return
+        if restart:
+            try:self.start()
+            except (Rejected,OSError) as exc:
+                self.lifecycle_error=getattr(exc,'code','process_spawn_failed')
+                self.log('network/restart',self.lifecycle_error)
+        else:self.log('network/stop','processes_exited')
     def close(self):
-        # Preserve explicit operator intent across a launchd restart.
-        self.stop(preserve_desired=True)
+        # No forced kill on ordinary Root shutdown. OS shutdown/launchd may
+        # still impose its own external deadline; journal recovery remains vital.
+        if self.processes or self.stopping:
+            self.stop(preserve_desired=True)
+            while self.stopping:
+                time.sleep(.2);self.advance_stop()
     def wallet_notifications(self,headers,path,body):
         if path not in WALLET_PATHS:raise Rejected('not_found',404)
         m=self.manifest()
@@ -286,6 +373,7 @@ class RootService:
         validate_subscription(b,m['genesis_hash'],action,pubkey_address,int(time.time()))
         h=0;anchor=None
         if action=='register':
+            if not self.desired_running or self.stopping:raise Rejected('network_not_running',503)
             health=self.consensus()
             if health['state']!='agreed':raise Rejected('four_validator_agreement_required',503)
             h=health['common_height'];anchor=health['block_hash']
@@ -296,7 +384,7 @@ class RootService:
     def monitor_once(self):
         # Do not keep the administration lock across APNs network calls.
         with self.lock:
-            desired=(self.home/'autostart').exists();m=self.manifest()
+            self.advance_stop();desired=self.desired_running and not self.stopping;m=self.manifest()
             self.resources=sample_processes(self.processes)
             if desired and m:
                 high=any(r['name'].startswith('validator-') and r['cpu_pct']>=85 for r in self.resources) or sum(r['rss_bytes'] for r in self.resources)>1536*1024**2
@@ -334,25 +422,30 @@ class RootService:
             health=self.consensus()
             with self.lock:
                 # Do not index or publish a recovery observed during an explicit stop.
-                if (self.home/'autostart').exists():
+                if self.desired_running and not self.stopping:
                     state=health['state']
                     self.observe('consensus',state,'network_recovered' if state=='agreed' else 'network_unavailable')
                     self.pending_state(consensus=health)
-            if (self.home/'autostart').exists():
+            if self.desired_running and not self.stopping:
                 self.notifications.scan(m,health,read_all,self.verify_block,self.transaction_id)
     def deliver_notifications(self):
         while not self.monitor_stop.wait(5):
             try:self.notifications.deliver()
             except Exception:self.notifications.last_error='delivery_cycle_failed'
     def monitor(self):
-        while not self.monitor_stop.wait(15):
-            try:self.monitor_once()
+        last_sample=0.0
+        while not self.monitor_stop.wait(1):
+            try:
+                with self.lock:self.advance_stop()
+                if time.monotonic()-last_sample>=15:
+                    last_sample=time.monotonic();self.monitor_once()
             except Exception:
                 # Never restart a signer or stop the HTTP service because monitoring failed.
                 self.notifications.last_error='monitor_cycle_failed'
 
     def handle(self,method,path,body):
         with self.lock:
+            if self.monitor_stop.is_set():raise Rejected('service_shutting_down',503)
             b=json.loads(body or b'{}')
             if not isinstance(b,dict):raise Rejected('invalid_json')
             if method=='GET' and path=='/admin/status':return self.status()
@@ -366,9 +459,11 @@ class RootService:
             if method=='GET' and path=='/admin/treasury':
                 m=self.manifest()
                 if not m:raise Rejected('create_network_first',409)
+                if not self.desired_running or self.stopping:return {'account':None,'history':None}
                 account=self.rpc('/v1/accounts/'+m['treasury']);history=self.rpc('/v1/accounts/'+m['treasury']+'/transactions')
                 return {'account':account,'history':history}
             if method=='POST' and path=='/admin/treasury/retry':
+                if not self.desired_running or self.stopping:raise Rejected('network_not_running',503)
                 if self.pending_state() is None:raise Rejected('no_pending_transfer',409)
                 row=self.db.execute('SELECT payload FROM pending WHERE singleton=1').fetchone()
                 result=self.transfer(json.loads(row[0])['signed'])
@@ -376,11 +471,15 @@ class RootService:
             elif method=='POST' and path=='/admin/network/create': result=self.configure(b)
             elif method=='POST' and path=='/admin/network/start': result=self.start()
             elif method=='POST' and path=='/admin/network/stop': result=self.stop()
+            elif method=='POST' and path=='/admin/network/autostart':
+                if set(b)!={'enabled'}:raise Rejected('invalid_autostart')
+                result=self.set_autostart(b['enabled'])
             elif method=='POST' and path=='/admin/network/restart':
                 # Do not stop a live network when its replacement cannot pass preflight.
                 self.validate_network()
                 if not (self.engine/'target/release/spider-validator').is_file():raise Rejected('install_node_runtime_first',503)
-                self.stop();result=self.start()
+                if self.stopping:raise Rejected('network_stopping',409)
+                result=self.stop(restart=True)
             elif method=='POST' and path=='/admin/wallet-access':
                 if not self.manifest():raise Rejected('create_network_first',409)
                 result={'token':(self.network/'gateway.token').read_text().strip(),'genesis_hash':self.manifest()['genesis_hash']}
@@ -442,17 +541,26 @@ def main():
     if a.init_only:return
     # A per-home process lock prevents two services from sharing validator journals.
     import fcntl
-    lockfile=open(Path(a.home)/'service.lock','a');fcntl.flock(lockfile,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    fd=os.open(Path(a.home)/'service.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    lockfile=os.fdopen(fd,'a');fcntl.flock(lockfile,fcntl.LOCK_EX|fcntl.LOCK_NB)
     root=RootService(a.home,a.engine)
-    if (root.home/'autostart').exists():
-        try:root.start()
-        except Rejected as exc:root.log('network/autostart',exc.code)
-    server=Server(('127.0.0.1',29100),Handler);server.root=root
-    def quit_service(*_):raise KeyboardInterrupt()
+    root.service_lock_fd=lockfile.fileno()
+    shutdown_requested=threading.Event()
+    def quit_service(*_):shutdown_requested.set()
     signal.signal(signal.SIGTERM,quit_service)
+    server=Server(('127.0.0.1',29100),Handler);server.root=root
+    server.timeout=.5
+    # Legacy autostart was written on every Start. Require an explicit opt-in
+    # to launch validators at login after this update.
+    if root.auto_marker.is_file():
+        try:root.start()
+        except (Rejected,OSError) as exc:
+            root.lifecycle_error=getattr(exc,'code','autostart_failed')
+            root.log('network/autostart',root.lifecycle_error)
     worker=threading.Thread(target=root.monitor,daemon=True);worker.start()
     delivery=threading.Thread(target=root.deliver_notifications,daemon=True);delivery.start()
-    try:server.serve_forever(poll_interval=0.5)
+    try:
+        while not shutdown_requested.is_set():server.handle_request()
     except KeyboardInterrupt:pass
     finally:
         root.monitor_stop.set();server.server_close();worker.join(timeout=3);delivery.join(timeout=3)

@@ -98,9 +98,12 @@ import CryptoKit
             } else if epoch == sessionEpoch { audit = [] }
         } catch { if epoch == sessionEpoch { connected = false; account = nil; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
     }
-    func command(_ path: String, payload: [String: String] = [:]) async {
+    func command(_ path: String, payload: [String: Any] = [:]) async {
         guard !busy, connected, let api, let key else { return }
         guard !refreshing else { self.error = "Дождись завершения обновления и повтори действие."; return }
+        if ["/admin/network/start", "/admin/network/stop", "/admin/network/restart", "/admin/network/autostart"].contains(path), status?.lifecycle_version != 1 {
+            self.error = "Обнови локальную службу Root для безопасного управления сетью."; return
+        }
         busy = true; let sessionEpoch = epoch; defer { busy = false }
         do {
             let body = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
@@ -109,12 +112,16 @@ import CryptoKit
             switch response.status {
             case "starting": notice = "Запуск запрошен. Дождись согласования блоков."
             case "stopped": notice = "Процессы остановлены."
+            case "stopping": notice = "Остановка запрошена. Дожидаемся завершения процессов."
+            case "restarting": notice = "Перезапуск запрошен. Сначала завершаем текущие процессы."
+            case "autostart_enabled": notice = "Автозапуск при входе в macOS включён."
+            case "autostart_disabled": notice = "Автозапуск выключен."
             case "created": notice = "Devnet создана. Теперь запусти сеть."
             case "queued_not_finalized": notice = "Повторно доставлена та же транзакция. Финализация ещё не подтверждена."
             default: notice = "Ответ сервера: " + response.status
             }
             await refresh()
-        } catch { if epoch == sessionEpoch { self.error = error.localizedDescription } }
+        } catch { if epoch == sessionEpoch { self.error = error.localizedDescription; await refresh() } }
     }
     func sendSPD(to recipient: String, amount: String, expectedGenesis: String) async {
         guard !busy, connected, let api, let key else { return }
@@ -129,7 +136,7 @@ import CryptoKit
             let latest: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
             guard epoch == sessionEpoch else { return }
             try RootNetworkTrust.verify(latest, serverID: serverID, treasuryAddress: treasuryAddress)
-            guard latest.pending == nil, latest.consensus?.agreed == true, let chain = latest.chain,
+            guard latest.pending == nil, latest.desired_running, latest.lifecycle != "stopping", latest.consensus?.agreed == true, let chain = latest.chain,
                   latest.manifest?.genesis_hash == expectedGenesis, latest.manifest?.treasury == treasuryAddress,
                   latest.validators.filter(\.running).count == 4, latest.gateway_running else {
                 throw RootFailure.message("Сеть недоступна, есть ожидающая транзакция или ключ не совпадает с казначейством.")

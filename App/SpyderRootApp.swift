@@ -69,6 +69,19 @@ private struct RootActionStyle: ButtonStyle {
     }
 }
 
+private struct RootPowerButtonStyle: ButtonStyle {
+    var primary: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.body.weight(.semibold))
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .foregroundStyle(primary ? (scheme == .dark ? Color.black : Color.white) : Color.primary)
+            .background(primary ? Color.primary : Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 13))
+            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.4)
+    }
+}
+
 private struct RootPanel<Content: View>: View {
     let title: String?
     let content: Content
@@ -230,7 +243,7 @@ private struct RootConsole: View {
         RootOperations.health(connected: root.connected, configured: root.status?.configured == true,
             running: root.status?.validators.filter(\.running).count ?? 0,
             gateway: root.status?.gateway_running == true, desired: root.status?.desired_running == true,
-            consensus: root.status?.consensus?.state, agreed: root.status?.consensus?.agreed == true)
+            consensus: root.status?.consensus?.state, agreed: root.status?.consensus?.agreed == true, lifecycle: root.status?.lifecycle)
     }
     private var canDistribute: Bool {
         RootOperations.canDistribute(health: health, busy: blocked, hasChain: root.status?.chain != nil,
@@ -296,10 +309,10 @@ private struct RootConsole: View {
         } message: { Text("Будет создано \(supply) тестовых SPD на твой адрес казначейства. Начальное распределение этой сети впоследствии не изменяется.") }
         .confirmationDialog("Остановить все четыре валидатора?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Остановить сеть", role: .destructive) { Task { await root.command("/admin/network/stop") } }
-        } message: { Text("Кошелёк перестанет получать свежие данные до следующего запуска сети.") }
+        } message: { Text("Новые переводы будут закрыты. Ожидающие операции останутся в очереди. Root дождётся завершения процессов. Автозапуск будет выключен.") }
         .confirmationDialog("Перезапустить локальную сеть?", isPresented: $confirmRestart, titleVisibility: .visible) {
             Button("Перезапустить", role: .destructive) { Task { await root.command("/admin/network/restart") } }
-        } message: { Text("Genesis, ключи и журналы сохраняются. Сеть временно недоступна.") }
+        } message: { Text("Root сначала дождётся завершения процессов, затем запустит их снова. Genesis, ключи и журналы не удаляются.") }
         .confirmationDialog("Подписать перевод тестовых SPD?", isPresented: $confirmSend, titleVisibility: .visible) {
             Button("Подписать и отправить") {
                 let to = reviewedRecipient, value = reviewedAmount, genesis = reviewedGenesis
@@ -357,7 +370,7 @@ private struct RootConsole: View {
         switch health {
         case .ready: return .green
         case .mismatch: return .red
-        case .waiting, .degraded: return .orange
+        case .waiting, .degraded, .stopping: return .orange
         default: return .secondary
         }
     }
@@ -366,6 +379,7 @@ private struct RootConsole: View {
         case .disconnected: return "Подключи сервер или обнови данные."
         case .unconfigured: return "Начальное распределение SPD выполняется один раз при создании Devnet."
         case .stopped: return "Genesis и казначейство сохранены. Запусти процессы, чтобы продолжить."
+        case .stopping: return "Шлюз закрывается для новых операций. Валидаторы завершат текущую работу и сохранят журналы."
         case .degraded: return "Не все локальные процессы работают. Проверь валидаторы и RPC."
         case .waiting: return "Ответ RPC не равен согласованию блоков. Выдача SPD заблокирована до сверки."
         case .mismatch: return "Не отправляй SPD. Проверь genesis и состояние валидаторов."
@@ -383,25 +397,7 @@ private struct RootConsole: View {
                 Label("DEVNET", systemImage: "shield").font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            RootPanel {
-                HStack(alignment: .center) {
-                    Circle().fill(healthColor).frame(width: 9, height: 9).accessibilityHidden(true)
-                    Text(health.title).font(.title3.weight(.semibold))
-                    Spacer()
-                    if root.refreshing { ProgressView().controlSize(.small) }
-                }
-                Text(healthExplanation).font(.subheadline).foregroundStyle(.secondary)
-                if let date = root.lastRefresh {
-                    Text("Последний ответ: " + date.formatted(date: .omitted, time: .standard)).font(.caption).foregroundStyle(.secondary)
-                }
-                switch health {
-                case .disconnected: Button("Подключение") { navigate(.connection) }.buttonStyle(RootActionStyle())
-                case .unconfigured: Button("Настроить Devnet") { navigate(.network) }.buttonStyle(RootActionStyle())
-                case .stopped, .degraded: Button("Управление сетью") { navigate(.network) }.buttonStyle(RootActionStyle())
-                case .waiting, .mismatch: Button("Проверить валидаторы") { navigate(.validators) }.buttonStyle(RootActionStyle(kind: .secondary))
-                case .ready: Button("Выдать тестовые SPD") { navigate(.treasury) }.buttonStyle(RootActionStyle())
-                }
-            }
+            networkPowerPanel
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], spacing: 12) {
                 metric("Согласованный блок", networkReady ? root.status?.consensus?.common_height.map { String($0) } ?? "—" : "—", "cube")
                 metric("Процессы", root.connected ? root.status.map { "\($0.validators.filter(\.running).count) / 4" } ?? "—" : "—", "server.rack")
@@ -440,6 +436,122 @@ private struct RootConsole: View {
             if let notice = root.notice { RootPanel("Последнее действие") { Text(notice).font(.subheadline) } }
         }
     }
+    // Same controls on Overview and Network; UI derives from signed server status,
+    // never from an optimistic local switch or a mere process count.
+    private var lifecycleSupported: Bool { root.status?.lifecycle_version == 1 }
+    private var liveCount: Int { root.status?.validators.filter(\.running).count ?? 0 }
+    private var anyRunning: Bool { liveCount > 0 || root.status?.gateway_running == true || root.status?.desired_running == true }
+    private var powerBlocked: Bool { blocked || !root.connected || !lifecycleSupported || health == .stopping }
+    private var powerColor: Color { health == .ready ? Color(red: 0.133, green: 0.773, blue: 0.369) : healthColor }
+    private var powerLabel: String {
+        switch health {
+        case .ready: return "Online"
+        case .stopped: return "Offline"
+        case .stopping: return "Stopping"
+        case .waiting: return "Recovering"
+        case .disconnected: return "Unknown"
+        case .unconfigured: return "Not configured"
+        default: return "Attention"
+        }
+    }
+    private var networkPowerPanel: some View {
+        RootPanel {
+            HStack {
+                Label("Private Devnet", systemImage: "network").font(.headline)
+                Spacer()
+                HStack(spacing: 6) {
+                    Circle().fill(powerColor).frame(width: 7, height: 7)
+                    Text(powerLabel).font(.caption.weight(.semibold))
+                }.padding(.horizontal, 10).padding(.vertical, 6)
+                    .foregroundStyle(powerColor).background(powerColor.opacity(0.10), in: Capsule())
+            }
+            VStack(spacing: 14) {
+                ZStack {
+                    Circle().fill(powerColor.opacity(0.08)).frame(width: 112, height: 112)
+                    Circle().fill(powerColor.opacity(0.12)).frame(width: 89, height: 89)
+                    Image(systemName: "power").font(.system(size: 43, weight: .medium)).foregroundStyle(powerColor)
+                    if health == .stopping || health == .waiting || root.busy {
+                        ProgressView().controlSize(.small).offset(x: 42, y: 42)
+                    }
+                }.accessibilityHidden(true)
+                Text(health == .ready ? "Сеть запущена" : health.title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                Text(health == .stopped ? "Режим экономии ресурсов" : healthExplanation)
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                if health == .stopping {
+                    if let elapsed = root.status?.stop_seconds {
+                        Text("Ожидание: \(elapsed) сек. Принудительного завершения нет.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if root.status?.restart_pending == true { Text("Затем сеть запустится снова").font(.caption) }
+                } else if health == .disconnected {
+                    Button("Подключение") { navigate(.connection) }.buttonStyle(RootActionStyle(kind: .secondary))
+                } else if health == .unconfigured {
+                    Button("Настроить Devnet") { navigate(.network) }.buttonStyle(RootActionStyle())
+                } else {
+                    Button {
+                        if anyRunning { confirmStop = true }
+                        else { Task { await root.command("/admin/network/start") } }
+                    } label: {
+                        Label(anyRunning ? "Остановить сеть" : "Запустить сеть", systemImage: anyRunning ? "stop.fill" : "play.fill")
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(RootPowerButtonStyle(primary: !anyRunning)).disabled(powerBlocked)
+                    if anyRunning {
+                        HStack {
+                            Button("Перезапустить") { confirmRestart = true }.disabled(powerBlocked)
+                            Spacer()
+                            if health == .ready { Button("Выдать SPD") { navigate(.treasury) } }
+                            else { Button("Проверить валидаторы") { navigate(.validators) } }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+            }.frame(maxWidth: .infinity).padding(20)
+                .background(RootDesign.canvas, in: RoundedRectangle(cornerRadius: 22))
+            HStack(spacing: 12) {
+                powerMetric("Валидаторы", root.connected ? "\(liveCount) / 4" : "—", "server.rack")
+                powerMetric("Финализация", health == .ready ? "Активна" : health == .stopped || health == .stopping ? "Приостановлена" : "Не подтверждена", "checkmark.shield")
+            }
+            ForEach(0..<4) { index in
+                let node = root.status?.validators.first { $0.id == index }
+                let rpc = root.status?.consensus?.nodes.first { $0.id == index }
+                HStack(spacing: 10) {
+                    Image(systemName: "server.rack").foregroundStyle(.secondary)
+                    Text("Валидатор \(index + 1)")
+                    Spacer()
+                    let running = root.connected && node?.running == true
+                    Circle().fill(running ? (rpc?.state == "responding" ? Color.green : Color.orange) : Color.secondary).frame(width: 7, height: 7)
+                    Text(!root.connected || node == nil ? "—" : running ? (rpc?.state == "responding" ? "RPC доступен" : "Процесс активен") : "Остановлен")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if index < 3 { Divider() }
+            }
+            Divider()
+            Toggle(isOn: Binding(get: { root.status?.auto_start == true }, set: { value in
+                Task { await root.command("/admin/network/autostart", payload: ["enabled": value]) }
+            })) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Автозапуск сети").font(.subheadline.weight(.semibold))
+                    Text("При входе в macOS · Stop выключает автозапуск").font(.caption).foregroundStyle(.secondary)
+                }
+            }.toggleStyle(.switch).disabled(powerBlocked || root.status?.configured != true)
+            if root.connected && !lifecycleSupported {
+                Label("Обнови службу Root на Mac для безопасного запуска и остановки.", systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if let error = root.status?.lifecycle_error, root.connected {
+                Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+            }
+            if let date = root.lastRefresh {
+                Text("Последний ответ: " + date.formatted(date: .omitted, time: .standard)).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func powerMetric(_ label: String, _ value: String, _ icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label(label, systemImage: icon).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.system(.headline, design: .rounded)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            .background(RootDesign.canvas, in: RoundedRectangle(cornerRadius: 14))
+    }
     private func metric(_ label: String, _ value: String, _ icon: String) -> some View {
         RootPanel {
             Label(label, systemImage: icon).font(.caption).foregroundStyle(.secondary)
@@ -459,13 +571,7 @@ private struct RootConsole: View {
                         }.padding(.top, 8)
                     }
                 }
-                RootPanel("Управление") {
-                    Label(health.title, systemImage: "network").foregroundStyle(healthColor)
-                    Text(healthExplanation).font(.subheadline).foregroundStyle(.secondary)
-                    Button("Запустить / восстановить") { Task { await root.command("/admin/network/start") } }.buttonStyle(RootActionStyle())
-                    Button("Перезапустить сеть") { confirmRestart = true }.buttonStyle(RootActionStyle(kind: .secondary))
-                    Button("Остановить сеть", role: .destructive) { confirmStop = true }.buttonStyle(RootActionStyle(kind: .destructive))
-                }.disabled(!root.connected || blocked)
+                networkPowerPanel
                 RootPanel { Text("Дополнительная эмиссия и изменение состава валидаторов текущим протоколом не поддерживаются.").foregroundStyle(.secondary) }
             } else if root.connected && root.status?.configured == false {
                 RootPanel("Создать Devnet") {
@@ -608,6 +714,7 @@ private struct RootConsole: View {
         case "/admin/network/stop": return "Остановка сети"
         case "/admin/network/restart": return "Перезапуск сети"
         case "/admin/network/create": return "Создание Devnet"
+        case "/admin/network/autostart": return "Настройка автозапуска"
         default: return "Административное действие"
         }
     }

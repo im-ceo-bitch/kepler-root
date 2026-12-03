@@ -59,7 +59,8 @@ def process_map(home):
 
 def report(home):
     fs=os.statvfs(home) if home.is_dir() else None
-    return {'schema':1,'mode':'read_only_no_raw_logs_no_keys','autostart_marker':(home/'autostart').is_file(),
+    return {'schema':1,'mode':'read_only_no_raw_logs_no_keys','autostart_marker':(home/'auto-start-enabled').is_file(),
+            'legacy_start_evidence':(home/'autostart').is_file(),
             'free_disk_bytes':fs.f_bavail*fs.f_frsize if fs else None,'validator_processes_by_id':process_map(home),
             'validators':[{'id':i,'ledger_present':(home/'network'/f'ledger-{i}').is_dir(),
               'current_log':log_summary(home/'logs'/f'validator-{i}.log'),

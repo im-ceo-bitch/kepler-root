@@ -184,8 +184,12 @@ class State:
         self.reads = deque()
         self.posts = deque()
         self.stop = threading.Event()
+        self.stop_file = os.environ.get("SPYDER_ROOT_STOP_FILE")
         self.replay_cursor = ""
         self.submission_lock = threading.Lock()
+
+    def stopping(self):
+        return self.stop.is_set() or (self.stop_file is not None and Path(self.stop_file).exists())
 
     def rate(self, method: str) -> bool:
         now = time.monotonic()
@@ -227,8 +231,12 @@ class State:
         remains in force; operations must handle stale entries explicitly.
         """
         for txid, body, _created in self.queue.items(after=self.replay_cursor):
+            if self.stopping():
+                break
             self.replay_cursor = txid
             with self.submission_lock:
+                if self.stopping():
+                    break
                 if not self.queue.contains(txid):
                     continue
                 try:
@@ -284,6 +292,9 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(supplied, "Bearer " + self.state.token):
             self.reply(401, {"error": "unauthorized"})
             return False
+        if self.state.stopping():
+            self.reply(503, {"error": "network stopping"})
+            return False
         if not self.state.rate(method):
             self.reply(429, {"error": "rate limit exceeded"})
             return False
@@ -334,6 +345,9 @@ class Handler(BaseHTTPRequestHandler):
         # Serialize initial submission with replay so a later rejection cannot
         # discard a request that might already have been accepted earlier.
         with self.state.submission_lock:
+            if self.state.stopping():
+                self.reply(503, {"error": "network stopping"})
+                return
             try:
                 created = self.state.queue.record(txid, body)
             except ValueError:
@@ -411,10 +425,18 @@ def main():
     worker.start()
     try:
         print(f"Spider Wallet DEVNET gateway listening on 127.0.0.1:{a.listen_port} (NO TLS HERE)", flush=True)
-        server.serve_forever(poll_interval=0.2)
+        # Only the standalone process owns the socket lifecycle. Stop accepting
+        # clients, drain in-flight handlers and finish the current durable replay.
+        server.daemon_threads = False
+        server.block_on_close = True
+        server.timeout = 0.2
+        while not state.stopping():
+            server.handle_request()
     finally:
         state.stop.set()
         server.server_close()
+        worker.join()
+        state.queue.conn.close()
 
 
 if __name__ == "__main__":

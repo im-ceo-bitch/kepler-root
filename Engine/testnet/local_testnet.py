@@ -407,7 +407,7 @@ def transfer(directory: Path, amount: int, timeout: float, *, via_gateway: bool 
             'assertion': 'four localhost Rust certified journal RPC responses (research only)'}
 
 
-def run(directory: Path, binary: Path, *, with_gateway: bool = False) -> None:
+def run(directory: Path, binary: Path, *, with_gateway: bool = False, orderly_stop: bool = False) -> None:
     """Foreground supervisor: stop all children on Ctrl-C; preserve WALs."""
     check_instance(directory)
     binary = binary.expanduser().absolute()
@@ -429,13 +429,24 @@ def run(directory: Path, binary: Path, *, with_gateway: bool = False) -> None:
     previous = signal.signal(signal.SIGTERM, terminate_on_signal)
     processes: list[subprocess.Popen] = []
     logs = []
+    stop_gateway=directory/'private'/'stop-gateway'
+    stop_validators=directory/'private'/'stop-validators'
+    def child_env(path):
+        env=dict(os.environ)
+        env.pop('SPYDER_ROOT_STOP_FILE',None)
+        if orderly_stop:env['SPYDER_ROOT_STOP_FILE']=str(path)
+        return env
     try:
+        if orderly_stop:
+            stop_gateway.unlink(missing_ok=True)
+            stop_validators.unlink(missing_ok=True)
         for i in range(COUNT):
             log = (directory / 'logs' / f'validator-{i}.log').open('ab')
             logs.append(log)
             process = subprocess.Popen([str(binary), str(directory / 'private' / f'validator-{i}.json')],
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                       close_fds=True)
+                                       close_fds=True, env=child_env(stop_validators),
+                                       pass_fds=(lock_fd,) if orderly_stop else ())
             processes.append(process)
         if with_gateway:
             public = check_instance(directory)
@@ -448,7 +459,8 @@ def run(directory: Path, binary: Path, *, with_gateway: bool = False) -> None:
                                         '--token-file', str(directory / 'private' / 'gateway.token'),
                                         '--db', str(directory / 'private' / 'gateway.sqlite3')],
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                       close_fds=True)
+                                       close_fds=True, env=child_env(stop_gateway),
+                                       pass_fds=(lock_fd,) if orderly_stop else ())
             processes.append(process)
         print(f'Four LOCAL Spider validators started (gateway={with_gateway}). PID: {[p.pid for p in processes]}', flush=True)
         print('Use a second terminal: python3 testnet/local_testnet.py status --directory INSTANCE', flush=True)
@@ -461,6 +473,18 @@ def run(directory: Path, binary: Path, *, with_gateway: bool = False) -> None:
                     raise RuntimeError(f'{name} exited ({ret}); see logs/{name}.log')
             time.sleep(0.25)
     finally:
+        failed=False
+        if orderly_stop:
+            # Used by the isolated native release admission, not real Root data.
+            try:
+                if with_gateway and len(processes)>COUNT:
+                    stop_gateway.touch(mode=0o600)
+                    if processes[-1].wait(timeout=30)!=0:failed=True
+                stop_validators.touch(mode=0o600)
+                deadline=time.monotonic()+30
+                for child in processes[:COUNT]:
+                    if child.wait(timeout=max(0,deadline-time.monotonic()))!=0:failed=True
+            except (OSError,subprocess.TimeoutExpired):failed=True
         for p in processes:
             if p.poll() is None:
                 p.terminate()
@@ -474,6 +498,7 @@ def run(directory: Path, binary: Path, *, with_gateway: bool = False) -> None:
             log.close()
         signal.signal(signal.SIGTERM, previous)
         os.close(lock_fd)
+        if failed:raise RuntimeError('isolated orderly shutdown failed')
 
 
 def cli() -> None:
@@ -487,6 +512,7 @@ def cli() -> None:
         if name == 'run':
             cmd.add_argument('--binary', type=Path, default=ROOT / 'target/release/spider-validator')
             cmd.add_argument('--with-gateway', action='store_true', help='start authenticated loopback wallet gateway')
+            cmd.add_argument('--orderly-stop', action='store_true', help='exercise cooperative stop in isolated acceptance')
         if name == 'status':
             cmd.add_argument('--min-height', type=int, default=1)
         if name == 'transfer':
@@ -503,7 +529,7 @@ def cli() -> None:
         result = check_instance(directory)
         print(f'PASS 4 unique validators, private keys/config permissions, genesis {result["genesis_hash"]}, loopback mesh')
     elif a.command == 'run':
-        run(directory, a.binary, with_gateway=a.with_gateway)
+        run(directory, a.binary, with_gateway=a.with_gateway, orderly_stop=a.orderly_stop)
     elif a.command == 'status':
         states = chain_state(directory, min_height=a.min_height)
         print(json.dumps([{'validator': i, 'height': s['height'], 'latest_hash': s['latest_hash'], 'state_root': s['state_root']} for i, s in enumerate(states)], indent=2))

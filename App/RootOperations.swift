@@ -3,12 +3,13 @@ import Foundation
 /// Presentation/operation policy. Never equate a running process with finalized consensus.
 enum RootOperations {
     enum Health: Equatable {
-        case disconnected, unconfigured, stopped, degraded, waiting, mismatch, ready
+        case disconnected, unconfigured, stopped, stopping, degraded, waiting, mismatch, ready
         var title: String {
             switch self {
             case .disconnected: return "Нет связи с Root"
             case .unconfigured: return "Devnet не создана"
             case .stopped: return "Сеть остановлена"
+            case .stopping: return "Безопасная остановка"
             case .degraded: return "Сеть требует внимания"
             case .waiting: return "Ожидаем согласования"
             case .mismatch: return "Расхождение валидаторов"
@@ -17,13 +18,15 @@ enum RootOperations {
         }
     }
     static func health(connected: Bool, configured: Bool, running: Int, gateway: Bool,
-                       desired: Bool, consensus: String?, agreed: Bool) -> Health {
+                       desired: Bool, consensus: String?, agreed: Bool, lifecycle: String? = nil) -> Health {
         guard connected else { return .disconnected }
         guard configured else { return .unconfigured }
+        if lifecycle == "stopping" { return .stopping }
+        if !desired && (running > 0 || gateway) { return .degraded }
         if consensus == "mismatch" { return .mismatch }
         if running == 0 && !gateway && !desired { return .stopped }
         guard running == 4 && gateway else { return .degraded }
-        return agreed ? .ready : .waiting
+        return agreed && lifecycle != "recovering" ? .ready : .waiting
     }
     static func canDistribute(health: Health, busy: Bool, hasChain: Bool,
                               hasPending: Bool, hasBalance: Bool) -> Bool {

@@ -16,6 +16,23 @@ done
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$HOME/Library/Application Support/SpyderRoot"
 SERVICE_PLIST="$HOME/Library/LaunchAgents/com.spyder.root.node.plist"
+assert_runtime_offline() {
+# The legacy service can force-kill after six seconds. Never invoke its
+# shutdown as an implicit part of replacing a live signing runtime.
+"$PYTHON_BIN" - "$DEST/runtime" <<'PY_CHECK'
+import os, subprocess, sys
+from pathlib import Path
+runtime=str(Path(sys.argv[1]).resolve())
+rows=subprocess.check_output(['ps','-axo','uid=,pid=,command='],text=True).splitlines()
+for row in rows:
+    parts=row.strip().split(None,2)
+    if len(parts)==3 and parts[0]==str(os.getuid()):
+        command=parts[2]
+        if runtime+'/' in command and ('/spider-validator ' in command or '/spider_wallet_gateway.py ' in command):
+            raise SystemExit('Existing signing runtime is active. Stop it safely and verify exit before upgrading; no processes were stopped.')
+PY_CHECK
+}
+assert_runtime_offline
 # Full native admission before replacing an installed runtime.
 bash "$SOURCE/ci/verify_engine_build.sh"
 # Build before replacing an installed runtime. This does not rewrite any ledger.
@@ -44,9 +61,11 @@ cp "$SOURCE/Engine/target/release/spider-root-validate" "$RUNTIME/Engine/target/
 cp "$SOURCE/Engine/gateway/spider_wallet_gateway.py" "$RUNTIME/Engine/gateway/"
 cp "$SOURCE/Engine/testnet/local_testnet.py" "$RUNTIME/Engine/testnet/"
 cp "$SOURCE/Node/service.py" "$SOURCE/Node/consensus.py" "$SOURCE/Node/notifications.py" "$SOURCE/Node/supervisor.py" "$RUNTIME/Node/"
+assert_runtime_offline
 if launchctl print "gui/$(id -u)/com.spyder.root.node" >/dev/null 2>&1; then
   launchctl bootout "gui/$(id -u)/com.spyder.root.node"
 fi
+assert_runtime_offline
 if [[ -d "$DEST/data/network" ]]; then
   # No destructive recovery or automated rollback. Refuse to replace runtime
   # if the old service/ports are active or a verified backup cannot be made.
@@ -62,7 +81,7 @@ import os,plistlib
 from pathlib import Path
 root=Path(os.environ['ROOT_INSTALL_DEST']);p=Path(os.environ['ROOT_INSTALL_PLIST'])
 value={'Label':'com.spyder.root.node','ProgramArguments':[str(Path(os.environ['ROOT_INSTALL_VENV'])/'bin/python'),str(root/'runtime/Node/service.py'),'--home',str(root/'data'),'--engine',str(root/'runtime/Engine')],
- 'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':15,'AbandonProcessGroup':False,
+ 'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':15,'ExitTimeOut':120,'AbandonProcessGroup':False,
  'StandardOutPath':str(root/'logs/service.log'),'StandardErrorPath':str(root/'logs/service-error.log'),'Umask':63}
 p.write_bytes(plistlib.dumps(value));p.chmod(0o600)
 PY

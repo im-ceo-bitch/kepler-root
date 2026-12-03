@@ -39,9 +39,10 @@ class AcceptanceControlTests(unittest.TestCase):
     def test_stop_sends_sigint_to_supervisor_only(self):
         proc = Mock()
         proc.poll.return_value = None
+        proc.wait.return_value = 0
         lab.stop(proc)
         proc.send_signal.assert_called_once_with(lab.signal.SIGINT)
-        proc.wait.assert_called_once_with(timeout=12)
+        proc.wait.assert_called_once_with(timeout=70)
 
 if __name__ == '__main__':
     unittest.main()

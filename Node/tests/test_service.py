@@ -114,7 +114,7 @@ class ServiceTests(unittest.TestCase):
   with self.assertRaises(Rejected):self.root.start()
  def test_wallet_notification_subscription_requires_bearer_and_wallet_signature(self):
   from notifications import wallet_message
-  self.create();m=self.root.manifest();token=(self.root.network/'gateway.token').read_text().strip()
+  self.create();self.root.desired_running=True;m=self.root.manifest();token=(self.root.network/'gateway.token').read_text().strip()
   pk=public(self.key);address=self.gateway.pubkey_address(bytes.fromhex(pk));stamp=int(time.time());nonce=secrets.token_hex(16)
   data={'address':address,'public_key':pk,'device_token':'ab'*32,'environment':'sandbox','timestamp':stamp,'nonce':nonce,'genesis_hash':m['genesis_hash']}
   data['signature']=self.key.sign(wallet_message(m['genesis_hash'],'register',address,data['device_token'],'sandbox',stamp,nonce)).hex()
@@ -160,13 +160,13 @@ class TreasuryPendingTests(unittest.TestCase):
   for field in fields[4:]:data+=payload[field].to_bytes(8,'big')
   return {'payload':payload,'public_key':public(self.key),'signature':self.key.sign(data).hex()}
  def test_no_new_pending_when_four_node_agreement_missing(self):
-  self.create();first=self.signed()
+  self.create();self.root.desired_running=True;first=self.signed()
   with patch.object(self.root,'consensus',return_value={'state':'mismatch'}),patch('service.urlopen') as remote:
    with self.assertRaises(Rejected) as e:self.root.transfer(first)
    self.assertEqual(e.exception.code,'four_validator_agreement_required');remote.assert_not_called()
   self.assertIsNone(self.root.db.execute('SELECT * FROM pending').fetchone())
  def test_lost_gateway_response_keeps_signed_payload_and_blocks_new_nonce_use(self):
-  self.create();first=self.signed();second=self.signed()
+  self.create();self.root.desired_running=True;first=self.signed();second=self.signed()
   with patch.object(self.root,'consensus',return_value={'state':'agreed','common_height':2}),patch('service.read_all',return_value=[None]*4),patch('service.urlopen',side_effect=OSError()):
    with self.assertRaises(Rejected):self.root.transfer(first)
    row=self.root.db.execute('SELECT payload FROM pending').fetchone();self.assertIsNotNone(row)
@@ -174,7 +174,7 @@ class TreasuryPendingTests(unittest.TestCase):
    with self.assertRaises(Rejected) as e:self.root.transfer(second)
    self.assertEqual(e.exception.code,'pending_transfer_exists')
  def test_finality_clears_pending_but_queued_status_does_not(self):
-  self.create();first=self.signed()
+  self.create();self.root.desired_running=True;first=self.signed()
   with patch.object(self.root,'consensus',return_value={'state':'agreed','common_height':2}),patch('service.read_all',return_value=[None]*4),patch('service.urlopen',side_effect=OSError()):
    with self.assertRaises(Rejected):self.root.transfer(first)
   with patch.object(self.root,'consensus',return_value={'state':'agreed','common_height':2}),patch('service.read_all',return_value=[None]*4):self.assertIsNotNone(self.root.pending_state())

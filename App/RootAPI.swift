@@ -55,6 +55,12 @@ struct RootStatus: Decodable {
     let validators: [RootValidator]; let gateway_running: Bool; let desired_running: Bool; let free_bytes: UInt64
     var notifications: RootNotificationStatus? = nil
     var resources: [RootResourceSample]? = nil
+    var lifecycle_version: Int? = nil
+    var lifecycle: String? = nil
+    var auto_start: Bool? = nil
+    var restart_pending: Bool? = nil
+    var lifecycle_error: String? = nil
+    var stop_seconds: Int? = nil
 }
 struct RootAudit: Decodable {
     struct Entry: Decodable, Identifiable { let id: Int; let at: Int; let action: String; let result: String }

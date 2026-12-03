@@ -17,9 +17,14 @@ final class RootOperationsTests: XCTestCase {
         XCTAssertEqual(health("agreed", true, connected: false), .disconnected)
         XCTAssertEqual(health(nil, false, configured: false), .unconfigured)
         XCTAssertEqual(health(nil, false, running: 0, gateway: false, desired: false), .stopped)
+        XCTAssertEqual(health("agreed", true, desired: false), .degraded)
+        XCTAssertEqual(RootOperations.health(connected: true, configured: true, running: 4, gateway: true,
+            desired: false, consensus: "agreed", agreed: true, lifecycle: "stopping"), .stopping)
+        XCTAssertEqual(RootOperations.health(connected: true, configured: true, running: 4, gateway: true,
+            desired: true, consensus: "agreed", agreed: true, lifecycle: "recovering"), .waiting)
     }
     func testDistributionRequiresAllGates() {
-        for state in [RootOperations.Health.disconnected, .unconfigured, .stopped, .degraded, .waiting, .mismatch, .ready] {
+        for state in [RootOperations.Health.disconnected, .unconfigured, .stopped, .stopping, .degraded, .waiting, .mismatch, .ready] {
             for flags in 0..<16 {
                 let busy = flags & 1 != 0, chain = flags & 2 != 0, pending = flags & 4 != 0, balance = flags & 8 != 0
                 XCTAssertEqual(RootOperations.canDistribute(health: state, busy: busy, hasChain: chain, hasPending: pending, hasBalance: balance), state == .ready && flags == 10)

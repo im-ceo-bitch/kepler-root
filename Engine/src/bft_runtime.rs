@@ -255,6 +255,13 @@ fn send(addr: SocketAddr, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     s.write_all(bytes)?;
     Ok(())
 }
+fn stop_requested(path: Option<&std::path::Path>) -> io::Result<bool> {
+    match path {
+        Some(path) => path.try_exists(),
+        None => Ok(false),
+    }
+}
+
 pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > FRAME as u64 {
@@ -303,6 +310,13 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
         c.validators,
         SigningKey::from_bytes(&key),
     )?;
+    // Root requests an orderly stop using a private file. During recovery,
+    // finish opening and verifying the persisted state before acknowledging it.
+    let stop_file = std::env::var_os("SPYDER_ROOT_STOP_FILE").map(PathBuf::from);
+    if stop_requested(stop_file.as_deref())? {
+        eprintln!("VALIDATOR orderly stop after recovery");
+        return Ok(());
+    }
     let listener = TcpListener::bind(c.listen)?;
     listener.set_nonblocking(true)?;
     let tx_listener = match c.tx_listen {
@@ -351,6 +365,10 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
     let mut last_hint_check: Option<Instant> = None;
     let mut last_sync_reply: BTreeMap<SocketAddr, Instant> = BTreeMap::new();
     while c.wallet_devnet_live || start.elapsed() < Duration::from_millis(c.duration_ms) {
+        if stop_requested(stop_file.as_deref())? {
+            eprintln!("VALIDATOR orderly stop at height={}", reactor.height());
+            return Ok(());
+        }
         // Never allow a burst of TCP reads to monopolize the consensus loop.
         // 128 sockets * 500 ms used to risk a 64-second stall before the next
         // local timeout or outgoing quorum message. The bounded queue is drained

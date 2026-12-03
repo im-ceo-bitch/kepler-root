@@ -56,7 +56,7 @@ bash Node/install-mac.sh YOUR_64_CHARACTER_PUBLIC_OWNER_KEY
 
 Only the public key belongs in this command, NEVER the mnemonic. The installer builds the supplied Rust engine, creates a private virtual environment, copies runtime files to `~/Library/Application Support/SpyderRoot`, and registers a user LaunchAgent. Data lives in its `data/network` directory. Re-running the installer preserves the ledger and rejects an unexpected owner change.
 
-The service automatically starts **after login**. After reboot with FileVault you must unlock/login first. It is not a pre-login system daemon. Mac sleep interrupts network availability; keep the Mac powered and awake while hosting the network. Closing the TestFlight UI does not stop the service.
+The lightweight Root administration service automatically starts **after login**. Validators and the Wallet Gateway are OFF by default after the On-Demand update, including migration from the legacy `autostart` marker. Use Overview → Start or opt into auto-start at macOS login. Stop disables auto-start; Restart preserves it. Closing the TestFlight UI does not stop the service or the active chain. Mac sleep interrupts network availability. See `docs/ON_DEMAND_NETWORK_RU.md` for the shutdown protocol, upgrade requirements and verification limits.
 
 5. On Mac, set the app server to `http://127.0.0.1:29100` and connect.
 6. On **Сеть**, choose the initial test SPD allocation and create Devnet. This is one-time genesis creation, not additional minting. The treasury address is derived on the app from the administrative phrase using the existing Wallet SPD path. Root authentication uses a separate domain-derived signing key.

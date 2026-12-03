@@ -43,7 +43,7 @@ def wait_ready(directory: Path, min_height: int, proc: subprocess.Popen, *, time
 def start(directory: Path, binary: Path) -> subprocess.Popen:
     process = subprocess.Popen([sys.executable, str(ROOT / 'testnet' / 'local_testnet.py'),
                                 'run', '--directory', str(directory),
-                                '--binary', str(binary), '--with-gateway'],
+                                '--binary', str(binary), '--with-gateway', '--orderly-stop'],
                                stdin=subprocess.DEVNULL,
                                stdout=(directory / 'logs' / 'supervisor.log').open('ab'),
                                stderr=subprocess.STDOUT,
@@ -53,12 +53,13 @@ def start(directory: Path, binary: Path) -> subprocess.Popen:
 
 def stop(process: subprocess.Popen) -> None:
     if process.poll() is not None:
-        return
+        raise RuntimeError('validator supervisor exited before requested shutdown')
     # SIGINT only to the Python supervisor: its finally block shuts down
     # every child, preserving journals. Never kill external PIDs by guess.
     process.send_signal(signal.SIGINT)
     try:
-        process.wait(timeout=12)
+        if process.wait(timeout=70)!=0:
+            raise RuntimeError('native orderly shutdown failed')
     except subprocess.TimeoutExpired:
         raise RuntimeError('supervisor failed to stop child nodes safely; manual inspection required')
 
@@ -107,6 +108,7 @@ def run_acceptance(directory: Path, binary: Path, base_port: int, timeout: int) 
         report['stages'].append({'step': 'signed-transfer-all-four-certified', 'pass': True,
                                  'height': final1['height'], 'txid': final1['txid']})
         stop(proc)
+        report['stages'].append({'step': 'orderly-gateway-and-validator-exit', 'pass': True})
         proc = None
         # Restarts from the original signer reservations / certified journals;
         # do not regenerate genesis or keys after a restart.
