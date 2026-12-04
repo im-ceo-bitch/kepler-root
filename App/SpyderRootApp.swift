@@ -207,7 +207,8 @@ private struct RootWelcome: View {
 }
 
 enum RootSection: String, CaseIterable, Identifiable, Hashable {
-    case overview = "Обзор", network = "Сеть", treasury = "Тестовые SPD", validators = "Валидаторы", audit = "Журнал", connection = "Подключение"
+    case overview = "Обзор", network = "Сеть", treasury = "SPD", validators = "Ноды", audit = "Журнал", connection = "Ещё"
+    static let primary: [Self] = [.overview, .network, .treasury, .validators, .connection]
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -216,7 +217,7 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
         case .treasury: "wallet.bifold"
         case .validators: "server.rack"
         case .audit: "list.bullet.rectangle"
-        case .connection: "link"
+        case .connection: "ellipsis.circle"
         }
     }
 }
@@ -345,26 +346,19 @@ private struct RootConsole: View {
         Group {
             #if os(iOS)
             TabView(selection: $mobileSection) {
-                ForEach([RootSection.overview, .network, .treasury, .validators, .connection]) { item in
+                ForEach(RootSection.primary) { item in
                     NavigationStack {
                         detail(item)
                     }
-                    .tabItem { Label(item == .connection ? "Ещё" : item == .treasury ? "SPD" : item == .validators ? "Ноды" : item.rawValue, systemImage: item == .connection ? "ellipsis.circle" : item.icon) }
+                    .tabItem { Label(item.rawValue, systemImage: item.icon) }
                     .tag(item)
                 }
             }
             #else
             NavigationSplitView {
                 List(selection: $selection) {
-                    Section("Управление") {
-                        ForEach([RootSection.overview, .network, .treasury, .validators]) { item in
-                            NavigationLink(value: item) { Label(item.rawValue, systemImage: item.icon) }
-                        }
-                    }
-                    Section("Система") {
-                        ForEach([RootSection.audit, .connection]) { item in
-                            NavigationLink(value: item) { Label(item.rawValue, systemImage: item.icon) }
-                        }
+                    ForEach(RootSection.primary) { item in
+                        NavigationLink(value: item) { Label(item.rawValue, systemImage: item.icon) }
                     }
                 }.listStyle(.sidebar).navigationTitle("Spyder Root").navigationSplitViewColumnWidth(min: 185, ideal: 215)
             } detail: { detail(selection ?? .overview) }
@@ -655,10 +649,6 @@ private struct RootConsole: View {
     }
     private var authorityPanel: some View {
         RootPanel("Полномочия") {
-            if let commit = Bundle.main.object(forInfoDictionaryKey: "SpyderGitCommit") as? String,
-               TrustedDevnet.isHex(commit, 40) {
-                LabeledContent("Git commit", value: commit).font(.caption).textSelection(.enabled)
-            }
             VStack(alignment: .leading, spacing: 6) {
                 Label("Root Authority · администрирование", systemImage: "person.badge.key").font(.subheadline.weight(.semibold))
                 LabeledContent("Ключ администратора", value: root.publicKey.isEmpty ? "—" : String(root.publicKey.prefix(4)) + "…" + String(root.publicKey.suffix(4)))
@@ -875,13 +865,18 @@ private struct RootConsole: View {
     }
     private var connection: some View {
         RootPage {
-            #if os(iOS)
-            RootPanel {
-                NavigationLink { audit.navigationTitle("Журнал") } label: {
-                    HStack { Label("Журнал операций", systemImage: "list.bullet.rectangle"); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }
-                }.buttonStyle(.plain)
+            RootPanel("Управление") {
+                Button { showRootDevices = true } label: { Label("Устройства", systemImage: "laptopcomputer.and.iphone") }
+                    .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked)
+                #if os(iOS)
+                NavigationLink { audit.navigationTitle("Журнал операций") } label: {
+                    Label("Журнал операций", systemImage: "list.bullet.rectangle")
+                }
+                #else
+                Button { navigate(.audit) } label: { Label("Журнал операций", systemImage: "list.bullet.rectangle") }
+                    .buttonStyle(RootActionStyle(kind: .secondary))
+                #endif
             }
-            #endif
             RootPanel("Сервер управления") {
                 TextField("https://root.example.com", text: $root.endpoint).modifier(RootFieldStyle()).disabled(connecting)
                     #if os(iOS)
@@ -897,10 +892,18 @@ private struct RootConsole: View {
                 Label(root.connected ? "Сервер подключён" : "Нет активного подключения", systemImage: root.connected ? "checkmark.circle.fill" : "wifi.exclamationmark")
                     .font(.subheadline).foregroundStyle(root.connected ? Color.green : Color.secondary)
             }
-            RootPanel("Публичный ключ владельца") {
-                Text(root.publicKey).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                ShareLink(item: root.publicKey) { Label("Передать публичный ключ на Mac", systemImage: "square.and.arrow.up") }
-                Text("Этот публичный ключ укажи при установке службы. Сид-фразу вводи только в приложение.").font(.footnote).foregroundStyle(.secondary)
+            RootPanel {
+                DisclosureGroup("Расширенная диагностика") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledContent("Ключ устройства", value: root.publicKey.isEmpty ? "—" : root.publicKey)
+                        if let commit = Bundle.main.object(forInfoDictionaryKey: "SpyderGitCommit") as? String {
+                            LabeledContent("Git commit", value: commit)
+                        }
+                        if let genesis = root.status?.manifest?.genesis_hash {
+                            LabeledContent("Genesis", value: genesis)
+                        }
+                    }.font(.caption.monospaced()).textSelection(.enabled)
+                }
             }
             RootPanel("Подключение Spyder Wallet") {
                 Button("Показать настройки доступа Devnet") {
