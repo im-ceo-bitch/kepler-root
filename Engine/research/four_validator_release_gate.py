@@ -147,7 +147,7 @@ def exercise(binary: Path, output: Path) -> None:
     )
     if result.returncode == 0 or "CERTIFIED_LEDGER_COMMIT" in result.stdout:
         raise AssertionError("corrupt certified evidence was accepted on restart")
-    if result.returncode != 1 or "missing field `proposal`" not in result.stderr:
+    if result.returncode != 1 or "unknown field `damaged`, expected one of" not in result.stderr:
         raise AssertionError(f"corruption gate failed for unrelated reason: {result.stderr[-1500:]}")
     if time.monotonic() - started > 7:
         raise AssertionError("corrupt evidence did not fail closed before network timeout")

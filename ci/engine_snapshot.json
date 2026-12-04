@@ -25,7 +25,7 @@
     "research/block2_autonomous_lab.py": "30886560d1d486987f00e348e0b96437de9e442444fab289ea966e4f6c56c1ee",
     "research/block2_byzantine_overlap.py": "d4b1acd12f03e0cf329088add7aa3af3cc93a89e8fa190c30dea5051b7021d02",
     "research/check_p2p_fail_closed.py": "ad06067fc527f5b418e9bea15603c9574b4acccbc0abaa826b3863d7f27083ba",
-    "research/four_validator_release_gate.py": "bbd8bcc9fee0fb97a2788121f527f8baf796d567d133350796635542f9104e17",
+    "research/four_validator_release_gate.py": "6648409c683408364e97c1bd4676c18396f06e8fb708afecf3f6e0d1df5fcc52",
     "research/loopback_test_ports.py": "562ce775b828fa49d9d77d1b31df3303e2d09f5396894cc7516a9658b7079aa5",
     "research/phase2_multiheight_process_test.py": "9cc6b0bbd1aa0c7bf52f00a4e45677ccb8c9cbaf88f3a3c84a44e42c3a899cc7",
     "research/phase2_native_process_test.py": "cc05612f44fb062c909faa6281b99470cbb52609f6a615bcbc86801524ed8ac6",
