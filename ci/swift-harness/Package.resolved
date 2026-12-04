@@ -1,0 +1,15 @@
+{
+  "originHash" : "3302c578cca2089b4cc15dded975b91eb1358119cd6741267c711805ade0bf27",
+  "pins" : [
+    {
+      "identity" : "bip39-mnemonic-kit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/devdasx/bip39-mnemonic-kit.git",
+      "state" : {
+        "revision" : "24d942634d1a356b811db73a2a9ff8cb359c2867",
+        "version" : "2.0.1"
+      }
+    }
+  ],
+  "version" : 3
+}

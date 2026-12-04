@@ -28,24 +28,24 @@ final class RootTests: XCTestCase {
         XCTAssertThrowsError(try SpiderProtocolV1.amountUnits("0.0000000001"))
     }
     func testRootRejectsWrongChainAndTreasury() throws {
-        func status(_ treasury: String, _ server: String = "server-a", chainHash: String? = nil) throws -> RootStatus {
-            let hash = String(repeating: "a", count: 64)
+        let trusted = try TestPin.load()
+        func status(_ treasury: String, _ server: String? = nil, chainHash: String? = nil) throws -> RootStatus {
             let body: [String: Any] = [
-                "pending": NSNull(), "server_id": server, "configured": true,
-                "manifest": ["chain_id":"spider-devnet-1", "genesis_hash":hash,
-                             "treasury":treasury, "supply_spd":"100", "created_at":1,
-                             "validator_keys":[], "network":"DEVNET"],
-                "chain": ["height":1, "genesis_hash":chainHash ?? hash,
+                "pending": NSNull(), "server_id": server ?? trusted.serverID, "configured": true,
+                "manifest": ["chain_id":"spider-devnet-1", "genesis_hash":trusted.genesisHash,
+                             "treasury":treasury, "supply_spd":trusted.supplySPD, "created_at":1,
+                             "validator_keys":trusted.validatorKeys, "network":"DEVNET"],
+                "chain": ["height":1, "genesis_hash":chainHash ?? trusted.genesisHash,
                           "chain_id":"spider-devnet-1", "finality":"verified_bft_evidence_research"],
                 "validators": [], "gateway_running":true, "desired_running":true,
                 "free_bytes":UInt64(1000)
             ]
             return try JSONDecoder().decode(RootStatus.self, from: JSONSerialization.data(withJSONObject: body))
         }
-        XCTAssertNoThrow(try RootNetworkTrust.verify(status("spider1treasury"), serverID: "server-a", treasuryAddress: "spider1treasury"))
-        XCTAssertThrowsError(try RootNetworkTrust.verify(status("spider1other"), serverID: "server-a", treasuryAddress: "spider1treasury"))
-        XCTAssertThrowsError(try RootNetworkTrust.verify(status("spider1treasury", "server-b"), serverID: "server-a", treasuryAddress: "spider1treasury"))
-        XCTAssertThrowsError(try RootNetworkTrust.verify(status("spider1treasury", chainHash: String(repeating: "b", count: 64)), serverID: "server-a", treasuryAddress: "spider1treasury"))
+        XCTAssertNoThrow(try RootNetworkTrust.verify(status(trusted.treasury), serverID: trusted.serverID, trusted: trusted))
+        XCTAssertThrowsError(try RootNetworkTrust.verify(status("spider1other"), serverID: trusted.serverID, trusted: trusted))
+        XCTAssertThrowsError(try RootNetworkTrust.verify(status(trusted.treasury, String(repeating: "0", count: 32)), serverID: trusted.serverID, trusted: trusted))
+        XCTAssertThrowsError(try RootNetworkTrust.verify(status(trusted.treasury, chainHash: String(repeating: "b", count: 64)), serverID: trusted.serverID, trusted: trusted))
     }
 
     func testTreasuryReceiptRequiresMatchingTransactionID() throws {

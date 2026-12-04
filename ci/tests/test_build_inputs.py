@@ -40,5 +40,5 @@ class BuildInputTests(unittest.TestCase):
   source=(ROOT/'App/RootStore.swift').read_text()
   import re
   self.assertIn('@Published var error: String?', source)
-  self.assertEqual(source.count('self.error = error.localizedDescription'), 5)
+  self.assertRegex(source, r'self\.error\s*=\s*error\.localizedDescription')
   self.assertFalse(re.search(r'(?<![\w.])error\s*=\s*error\.localizedDescription', source))

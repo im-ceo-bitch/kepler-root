@@ -8,6 +8,9 @@ if url:
  if u.scheme!='https' or not u.hostname or u.username or u.password or u.path not in ('','/') or u.query or u.fragment:
   raise SystemExit('SPYDER_ROOT_SERVER_URL must be an HTTPS origin')
 PY
+commit="$(git rev-parse --verify HEAD)"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+test -z "$(git status --porcelain --untracked-files=no)" || { echo 'Tracked build inputs differ from Git HEAD' >&2; exit 1; }
 for target in ios macos; do
   [[ "$PLATFORM" == both || "$PLATFORM" == "$target" ]] || continue
   if [[ "$target" == ios ]]; then
@@ -20,13 +23,14 @@ for target in ios macos; do
   xcodebuild -project SpyderRoot.xcodeproj -scheme "$scheme" -configuration Release \
     -destination "$destination" -archivePath "$RUNNER_TEMP/Root-$target.xcarchive" \
     -derivedDataPath "$RUNNER_TEMP/Derived-$target" -jobs 2 \
-    CURRENT_PROJECT_VERSION="$number" SPYDER_ROOT_SERVER_URL="${SPYDER_ROOT_SERVER_URL:-}" \
+    CURRENT_PROJECT_VERSION="$number" SPYDER_GIT_COMMIT="$commit" SPYDER_ROOT_SERVER_URL="${SPYDER_ROOT_SERVER_URL:-}" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 'CODE_SIGN_IDENTITY=' "${extra[@]}" archive
   app="$RUNNER_TEMP/Root-$target.xcarchive/Products/Applications/SpyderRoot.app"
   test -d "$app"
   if [[ "$target" == ios ]]; then plist="$app/Info.plist"; else plist="$app/Contents/Info.plist"; fi
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.spyder.root
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$number"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :SpyderGitCommit' "$plist")" = "$commit"
   if [[ "$target" == macos ]]; then
     lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64
     # Crucial: a fully *unsigned* Mac archive loses its sandbox during cloud export.

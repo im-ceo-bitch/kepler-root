@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>SpyderGitCommit</key>
+	<string>$(SPYDER_GIT_COMMIT)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
@@ -43,5 +45,27 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>SpyderTrustedDevnet</key>
+	<dict>
+		<key>chain_id</key>
+		<string>spider-devnet-1</string>
+		<key>network</key>
+		<string>DEVNET</string>
+		<key>genesis_hash</key>
+		<string>4b006e0ebf04fbe10be534f791ef8d40cbbe6941c73abcc7ff51e3a00afa4110</string>
+		<key>treasury</key>
+		<string>spider1mqq4e5hn7se0r9n357er25k59y8s3ct758jvln</string>
+		<key>server_id</key>
+		<string>3a11ff10691d722cdf4d28ada2170c9c</string>
+		<key>supply_spd</key>
+		<string>1000000</string>
+		<key>validator_keys</key>
+		<array>
+			<string>f455eea1810e0e4740992e5fcef5aa8e5abf6b5c2ce9927716007d441c04f398</string>
+			<string>54859d03e0536378541ca6a38c98f2a22e565043901ab1e7f2fb59ce37313057</string>
+			<string>87b335ec5f6cedd82d63ce1d20314d6368bf506dc7d9cefe7d4bb4c54a0fc950</string>
+			<string>db218bf88feb38178dda6e6058e808be5d6f7e3c5068994a7146441f6a4ad027</string>
+		</array>
+	</dict>
 </dict>
 </plist>

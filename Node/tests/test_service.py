@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'Node'))
-from service import RootService,Rejected,initialize,encoded,preimage,Server,Handler
+from service import RootService,Rejected,initialize,encoded,preimage,Server,Handler,device_proof_message
 
 def public(key):return key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw).hex()
 class ServiceTests(unittest.TestCase):
@@ -34,6 +34,27 @@ class ServiceTests(unittest.TestCase):
   h=self.headers('POST','/admin/network/start',b'{}')
   with self.assertRaises(Rejected):self.root.authorize(h,'POST','/admin/network/stop',b'{}')
   with self.assertRaises(Rejected):self.root.authorize(h,'POST','/admin/network/start',b'{"a":1}')
+ def test_device_enrollment_revocation_and_restart(self):
+  self.create()
+  device=Ed25519PrivateKey.generate();key=public(device);stamp=int(time.time());nonce=secrets.token_hex(16)
+  message=device_proof_message(self.root.server_id,public(self.key),key,stamp,nonce)
+  payload={'public_key':key,'timestamp':stamp,'nonce':nonce,'signature':device.sign(message).hex()}
+  enroll='/admin/devices/enroll';revoke='/admin/devices/revoke';owner=public(self.key)
+  with self.assertRaises(Rejected):self.root.authorize(self.headers(key=device),'GET','/admin/status',b'')
+  with self.assertRaises(Rejected):self.root.handle('POST',enroll,encoded(payload),actor=key)
+  self.assertEqual(self.root.handle('POST',enroll,encoded(payload),actor=owner)['status'],'device_enrolled')
+  reopened=RootService(self.home,ROOT/'Engine')
+  try:
+   self.assertEqual(reopened.authorize(self.headers(key=device),'GET','/admin/status',b''),key)
+   for path in [revoke,'/admin/wallet-access','/admin/network/create']:
+    with self.assertRaises(Rejected):reopened.authorize(self.headers('POST',path,key=device),'POST',path,b'')
+   with self.assertRaises(Rejected):reopened.handle('POST',revoke,encoded({'public_key':owner}),actor=owner)
+   self.assertEqual(reopened.handle('POST',revoke,encoded({'public_key':key}),actor=owner)['status'],'device_revoked')
+   with self.assertRaises(Rejected):reopened.authorize(self.headers(key=device),'GET','/admin/status',b'')
+   with self.assertRaises(Rejected):reopened.handle('POST',enroll,encoded(payload),actor=owner)
+   self.assertEqual(reopened.db.execute("SELECT COUNT(*) FROM audit WHERE action LIKE '/admin/devices/%'").fetchone()[0],2)
+   self.assertEqual(reopened.authorize(self.headers(),'GET','/admin/status',b''),owner)
+  finally:reopened.notifications.close();reopened.db.close()
  def test_local_owner_cannot_be_replaced_silently(self):
   initialize(self.home,public(self.key))
   with self.assertRaises(SystemExit):initialize(self.home,public(Ed25519PrivateKey.generate()))

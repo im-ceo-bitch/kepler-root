@@ -70,32 +70,39 @@ struct RootAccount: Decodable { let address: String; let nonce: UInt64; let bala
 struct RootTreasury: Decodable { let account: RootAccount? }
 struct RootWalletAccess: Decodable { let token: String; let genesis_hash: String }
 struct RootAck: Decodable { let status: String; let id: String? }
+struct RootTreasuryProof: Decodable { let status: String; let address: String }
 
-// Refuse a connected controller that belongs to a different chain or treasury.
+// Refuse any controller that is not EXACTLY the pinned Devnet (see TrustedDevnet).
+// Never auto-accept server-provided network parameters. Admin authority is
+// checked here; treasury key ownership is a separate authority (RootAuthority.swift).
 // Process liveness is not proof of consensus finality; never infer it here.
 enum RootNetworkTrust {
-    static func verify(_ status: RootStatus, serverID: String, treasuryAddress: String) throws {
-        guard status.server_id == serverID else {
-            throw RootFailure.message("Изменился идентификатор сервера Root. Подключение отклонено.")
+    static func verifyServer(_ serverID: String, trusted: TrustedDevnet) throws {
+        guard serverID == trusted.serverID else {
+            throw RootFailure.message("Идентификатор сервера Root не совпадает с доверенным. Подключение отклонено.")
         }
-        guard status.configured == (status.manifest != nil) else {
-            throw RootFailure.message("Несогласованное состояние сети Root.")
+    }
+    static func verify(_ status: RootStatus, serverID: String, trusted: TrustedDevnet) throws {
+        try verifyServer(serverID, trusted: trusted)
+        try verifyServer(status.server_id, trusted: trusted)
+        guard status.configured, let manifest = status.manifest else {
+            throw RootFailure.message("На сервере нет доверенной Devnet. Подключение отклонено.")
         }
-        guard let manifest = status.manifest else {
-            guard status.chain == nil else { throw RootFailure.message("Нет manifest для активной сети.") }
-            return
+        guard manifest.genesis_hash == trusted.genesisHash else {
+            throw RootFailure.message("Genesis hash не совпадает с доверенной Devnet. Подключение отклонено.")
         }
-        guard manifest.chain_id == SpiderDevnetSigner.chainID,
-              manifest.network == "DEVNET", manifest.treasury == treasuryAddress,
-              manifest.genesis_hash.count == 64,
-              manifest.genesis_hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            throw RootFailure.message("Несовпадение genesis, казначейства или Spider Devnet.")
+        guard manifest.chain_id == trusted.chainID, manifest.network == trusted.network else {
+            throw RootFailure.message("Chain ID или тип сети не совпадает с доверенной Devnet. Подключение отклонено.")
+        }
+        guard manifest.treasury == trusted.treasury, manifest.supply_spd == trusted.supplySPD,
+              manifest.validator_keys == trusted.validatorKeys else {
+            throw RootFailure.message("Казначейство, эмиссия или валидаторы не совпадают с доверенной Devnet. Подключение отклонено.")
         }
         if let chain = status.chain {
-            guard chain.chain_id == manifest.chain_id,
-                  chain.genesis_hash == manifest.genesis_hash,
+            guard chain.chain_id == trusted.chainID,
+                  chain.genesis_hash == trusted.genesisHash,
                   chain.finality == "verified_bft_evidence_research" else {
-                throw RootFailure.message("RPC не подтверждает выбранную Devnet.")
+                throw RootFailure.message("RPC не подтверждает доверенную Devnet.")
             }
         }
     }

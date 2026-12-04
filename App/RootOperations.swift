@@ -28,9 +28,11 @@ enum RootOperations {
         guard running == 4 && gateway else { return .degraded }
         return agreed && lifecycle != "recovering" ? .ready : .waiting
     }
+    /// Financial actions additionally require a server-verified Treasury Authority.
+    /// The admin (Root Authority) key alone never enables them.
     static func canDistribute(health: Health, busy: Bool, hasChain: Bool,
-                              hasPending: Bool, hasBalance: Bool) -> Bool {
-        health == .ready && !busy && hasChain && !hasPending && hasBalance
+                              hasPending: Bool, hasBalance: Bool, treasuryVerified: Bool) -> Bool {
+        treasuryVerified && health == .ready && !busy && hasChain && !hasPending && hasBalance
     }
     static func validSupply(_ value: String) -> Bool {
         guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),

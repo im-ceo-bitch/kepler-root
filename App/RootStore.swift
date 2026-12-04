@@ -10,9 +10,14 @@ import CryptoKit
     @Published var notice: String?
     @Published var endpoint = ""
     @Published var publicKey = ""
+    /// Pinned treasury address (trust anchor), never derived from the admin phrase.
     @Published var treasuryAddress = ""
+    @Published var trusted: TrustedDevnet?
+    @Published var rootAuthority: RootAuthorityState = .locked
+    @Published var treasuryAuthority: TreasuryAuthorityState = .notConnected
     @Published var status: RootStatus?
     @Published var audit: [RootAudit.Entry] = []
+    @Published private(set) var devices: RootDeviceList?
     @Published var account: RootAccount?
     @Published var access: RootWalletAccess?
     @Published var lastRefresh: Date?
@@ -29,6 +34,9 @@ import CryptoKit
         #if os(macOS)
         if endpoint.isEmpty { endpoint = "http://127.0.0.1:29100" }
         #endif
+        do { let pin = try TrustedDevnet.bundled(); trusted = pin; treasuryAddress = pin.treasury }
+        catch { self.error = error.localizedDescription }
+        treasuryAuthority = TreasuryVault.exists ? .connected : .notConnected
     }
     func enter(_ phrase: String? = nil) async {
         guard !busy else { return }; busy = true; defer { busy = false }
@@ -37,46 +45,56 @@ import CryptoKit
             let value: String
             if let phrase { value = try RootIdentity.normalize(phrase); try RootVault.save(value) }
             else { value = try RootVault.read() }
+            // Root Authority only: the admin phrase is NOT treated as the treasury key.
             let resolvedKey = try RootIdentity.key(value)
-            let treasury = try SpiderProtocolV1.account(mnemonic: value).address
             guard epoch == sessionEpoch else { return }
-            key = resolvedKey; publicKey = RootIdentity.publicKey(resolvedKey); treasuryAddress = treasury
-            hasIdentity = true; unlocked = true
+            key = resolvedKey; publicKey = RootIdentity.publicKey(resolvedKey)
+            hasIdentity = true; unlocked = true; rootAuthority = .unverified
+            treasuryAuthority = TreasuryVault.exists ? .connected : .notConnected
             if !endpoint.isEmpty { await connect(); await refresh() }
         } catch { self.error = error.localizedDescription }
     }
     func lock() {
+        devices = nil
         epoch += 1; key = nil; api = nil; unlocked = false; connected = false
         access = nil; account = nil; status = nil; audit = []; serverID = ""
         lastRefresh = nil; notice = nil; balanceNotice = nil; error = nil; refreshing = false; refreshEpoch = nil
+        rootAuthority = .locked
+        if treasuryAuthority == .verified { treasuryAuthority = .connected }
     }
     func connect() async {
+        devices = nil
         epoch += 1
         api = nil; connected = false; access = nil
         status = nil; account = nil; audit = []; lastRefresh = nil; notice = nil; balanceNotice = nil
         serverID = ""; refreshing = false; refreshEpoch = nil
+        if key != nil { rootAuthority = .unverified }
+        if treasuryAuthority == .verified { treasuryAuthority = .connected }
         let sessionEpoch = epoch
         do {
             guard let key else { return }
+            guard let trusted else { throw RootFailure.message("Нет доверенной конфигурации Devnet. Подключение запрещено.") }
             let candidate = try RootAPI(origin: endpoint)
             let health = try await candidate.health()
+            // Never sign anything for a server that is not the pinned one.
+            try RootNetworkTrust.verifyServer(health.server_id, trusted: trusted)
             let snapshot: RootStatus = try await candidate.request(path: "/admin/status", key: key, serverID: health.server_id)
             guard epoch == sessionEpoch else { return }
-            try RootNetworkTrust.verify(snapshot, serverID: health.server_id, treasuryAddress: treasuryAddress)
-            api = candidate; serverID = health.server_id; status = snapshot; connected = true
+            try RootNetworkTrust.verify(snapshot, serverID: health.server_id, trusted: trusted)
+            api = candidate; serverID = health.server_id; status = snapshot; connected = true; rootAuthority = .verified
             endpoint = candidate.origin.absoluteString
             UserDefaults.standard.set(endpoint, forKey: "root.endpoint"); lastRefresh = Date()
         } catch { if epoch == sessionEpoch { connected = false; self.error = error.localizedDescription } }
     }
     func refresh() async {
-        guard refreshEpoch == nil, let api, let key else { return }
+        guard refreshEpoch == nil, let api, let key, let trusted else { return }
         let sessionEpoch = epoch
         refreshEpoch = sessionEpoch; refreshing = true
         defer { if refreshEpoch == sessionEpoch { refreshEpoch = nil; refreshing = false } }
         do {
             let snapshot: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
             guard epoch == sessionEpoch else { return }
-            try RootNetworkTrust.verify(snapshot, serverID: serverID, treasuryAddress: treasuryAddress)
+            try RootNetworkTrust.verify(snapshot, serverID: serverID, trusted: trusted)
             // Publish the network result even if the independent treasury/audit routes fail.
             if status?.manifest?.genesis_hash != snapshot.manifest?.genesis_hash || snapshot.consensus?.agreed != true { account = nil }
             status = snapshot; connected = true; lastRefresh = Date()
@@ -97,6 +115,108 @@ import CryptoKit
                 audit = history.entries
             } else if epoch == sessionEpoch { audit = [] }
         } catch { if epoch == sessionEpoch { connected = false; account = nil; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
+    }
+    func deviceEnrollmentProof(owner: String) throws -> String {
+        guard unlocked, let key, let trusted, TrustedDevnet.isHex(owner, 64), owner != publicKey else {
+            throw RootFailure.message("Нужен полный публичный ключ другого устройства-владельца.")
+        }
+        let stamp = Int(Date().timeIntervalSince1970)
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let message = RootDeviceProof.message(server: trusted.serverID, owner: owner, device: publicKey, stamp: stamp, nonce: nonce)
+        let proof = RootDeviceProof(public_key: publicKey, timestamp: stamp, nonce: nonce,
+            signature: RootIdentity.hex(try key.signature(for: message)))
+        return String(decoding: try JSONEncoder().encode(proof), as: UTF8.self)
+    }
+    func loadDevices() async {
+        guard connected, let api, let key else { return }
+        let sessionEpoch = epoch
+        do {
+            let list: RootDeviceList = try await api.request(path: "/admin/devices", key: key, serverID: serverID)
+            if epoch == sessionEpoch, list.owner == publicKey { devices = list }
+        } catch { if epoch == sessionEpoch { devices = nil; self.error = error.localizedDescription } }
+    }
+    func updateDevice(proof: RootDeviceProof? = nil, revoke: String? = nil) async {
+        guard !busy, connected, let api, devices?.owner == publicKey else { return }
+        let sessionEpoch = epoch
+        busy = true; defer { busy = false }
+        do {
+            let owner = try RootIdentity.key(RootVault.read())
+            guard RootIdentity.publicKey(owner) == publicKey else { throw RootFailure.message("Исходный ключ владельца изменился.") }
+            let path: String
+            let body: Data
+            if let proof {
+                path = "/admin/devices/enroll"; body = try JSONEncoder().encode(proof)
+            } else if let revoke {
+                path = "/admin/devices/revoke"; body = try JSONEncoder().encode(["public_key": revoke])
+            } else { return }
+            let response: RootAck = try await api.request(path: path, method: "POST", body: body, key: owner, serverID: serverID)
+            guard epoch == sessionEpoch else { return }
+            guard response.status == (proof != nil ? "device_enrolled" : "device_revoked") else {
+                throw RootFailure.message("Сервер не подтвердил изменение доступа.")
+            }
+            notice = proof != nil ? "Устройство авторизовано." : "Доступ устройства отозван."
+            await loadDevices()
+        } catch { if epoch == sessionEpoch { self.error = error.localizedDescription } }
+    }
+
+    // MARK: Treasury Authority (separate key; never sent to the server, never logged)
+    #if os(macOS)
+    var canCopyLegacyTreasury: Bool {
+        unlocked && publicKey == TreasuryAuthority.legacyMacAdminKey && trusted != nil && !TreasuryVault.exists
+    }
+    func copyLegacyTreasury() {
+        guard !busy, canCopyLegacyTreasury, let trusted else { return }
+        busy = true; defer { busy = false }
+        do {
+            try TreasuryAuthority.copyLegacy(expectedAdmin: TreasuryAuthority.legacyMacAdminKey,
+                expectedTreasury: trusted.treasury, readLegacy: RootVault.read,
+                addTreasury: { try TreasuryVault.save($0, expected: $1) })
+            treasuryAuthority = .connected
+            notice = "Ключ совпал с адресом казны и скопирован. Исходная запись не изменена. Требуется проверка на сервере."
+        } catch { self.error = error.localizedDescription }
+    }
+    #endif
+    func importTreasury(_ phrase: String) async {
+        guard !busy, let trusted else { return }
+        busy = true; defer { busy = false }
+        do {
+            _ = try TreasuryVault.save(phrase, expected: trusted.treasury)
+            treasuryAuthority = .connected
+            notice = "Ключ казначейства сохранён на устройстве. Выполни проверку на сервере."
+        } catch {
+            if (try? RootIdentity.normalize(phrase)) != nil, (try? TreasuryAuthority.derive(phrase, expected: trusted.treasury)) == nil {
+                treasuryAuthority = TreasuryVault.exists ? .connected : .mismatch("Фраза принадлежит другому адресу")
+            }
+            self.error = error.localizedDescription
+        }
+    }
+    func verifyTreasury() async {
+        guard !busy, connected, let api, let key, let trusted else { return }
+        busy = true; let sessionEpoch = epoch; defer { busy = false }
+        do {
+            let signingKey: Curve25519.Signing.PrivateKey
+            let stored = try TreasuryVault.read()
+            do { signingKey = try TreasuryAuthority.signingKey(stored, expected: trusted.treasury) }
+            catch { treasuryAuthority = .mismatch("Сохранённый ключ не совпадает с казначейством"); throw error }
+            let stamp = Int(Date().timeIntervalSince1970)
+            let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let message = TreasuryAuthority.proofMessage(serverID: serverID, chainID: trusted.chainID, genesisHash: trusted.genesisHash,
+                treasury: trusted.treasury, adminKey: publicKey, timestamp: stamp, nonce: nonce)
+            let body = try JSONSerialization.data(withJSONObject: [
+                "public_key": RootIdentity.hex(signingKey.publicKey.rawRepresentation),
+                "signature": RootIdentity.hex(try signingKey.signature(for: message)),
+                "timestamp": stamp, "nonce": nonce] as [String: Any], options: [.sortedKeys])
+            let proof: RootTreasuryProof = try await api.request(path: "/admin/treasury/authority", method: "POST", body: body, key: key, serverID: serverID)
+            guard epoch == sessionEpoch else { return }
+            guard proof.status == "treasury_verified", proof.address == trusted.treasury else {
+                throw RootFailure.message("Сервер не подтвердил ключ казначейства.")
+            }
+            treasuryAuthority = .verified; notice = "Treasury Authority подтверждена сервером."
+        } catch { if epoch == sessionEpoch { if treasuryAuthority == .verified { treasuryAuthority = .connected }; self.error = error.localizedDescription } }
+    }
+    func removeTreasury() {
+        TreasuryVault.remove(); treasuryAuthority = .notConnected
+        notice = "Ключ казначейства удалён с этого устройства."
     }
     func command(_ path: String, payload: [String: Any] = [:]) async {
         guard !busy, connected, let api, let key else { return }
@@ -124,7 +244,8 @@ import CryptoKit
         } catch { if epoch == sessionEpoch { self.error = error.localizedDescription; await refresh() } }
     }
     func sendSPD(to recipient: String, amount: String, expectedGenesis: String) async {
-        guard !busy, connected, let api, let key else { return }
+        guard !busy, connected, let api, let key, let trusted else { return }
+        guard treasuryAuthority.isVerified else { self.error = "Финансовые операции доступны только после подтверждения Treasury Authority."; return }
         guard !refreshing else { self.error = "Дождись завершения обновления и повтори действие."; return }
         busy = true; let sessionEpoch = epoch; defer { busy = false }
         do {
@@ -135,7 +256,7 @@ import CryptoKit
             }
             let latest: RootStatus = try await api.request(path: "/admin/status", key: key, serverID: serverID)
             guard epoch == sessionEpoch else { return }
-            try RootNetworkTrust.verify(latest, serverID: serverID, treasuryAddress: treasuryAddress)
+            try RootNetworkTrust.verify(latest, serverID: serverID, trusted: trusted)
             guard latest.pending == nil, latest.desired_running, latest.lifecycle != "stopping", latest.consensus?.agreed == true, let chain = latest.chain,
                   latest.manifest?.genesis_hash == expectedGenesis, latest.manifest?.treasury == treasuryAddress,
                   latest.validators.filter(\.running).count == 4, latest.gateway_running else {
@@ -149,7 +270,8 @@ import CryptoKit
             }
             let (required, overflow) = units.addingReportingOverflow(SpiderDevnetSigner.baseGas * SpiderDevnetSigner.defaultGasPrice)
             guard !overflow, account.balances["SPD", default: 0] >= required else { throw RootFailure.message("Недостаточно SPD с учётом комиссии.") }
-            let signingKey = try SpiderProtocolV1.devnetSigningKey(mnemonic: RootVault.read())
+            // Treasury key only; the admin phrase can never sign a transfer.
+            let signingKey = try TreasuryAuthority.signingKey(TreasuryVault.read(), expected: trusted.treasury)
             guard sessionEpoch == epoch else { return }
             let payload = try SpiderDevnetSigner.makeSPDTransfer(from: treasuryAddress, to: destination,
                 amountAtomic: units, nonce: account.nonce, certifiedHeight: max(chain.height, account.height))

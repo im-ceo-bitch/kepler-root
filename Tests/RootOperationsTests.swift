@@ -25,9 +25,10 @@ final class RootOperationsTests: XCTestCase {
     }
     func testDistributionRequiresAllGates() {
         for state in [RootOperations.Health.disconnected, .unconfigured, .stopped, .stopping, .degraded, .waiting, .mismatch, .ready] {
-            for flags in 0..<16 {
-                let busy = flags & 1 != 0, chain = flags & 2 != 0, pending = flags & 4 != 0, balance = flags & 8 != 0
-                XCTAssertEqual(RootOperations.canDistribute(health: state, busy: busy, hasChain: chain, hasPending: pending, hasBalance: balance), state == .ready && flags == 10)
+            for flags in 0..<32 {
+                let busy = flags & 1 != 0, chain = flags & 2 != 0, pending = flags & 4 != 0, balance = flags & 8 != 0, treasury = flags & 16 != 0
+                // Only all gates together, including a server-verified Treasury Authority.
+                XCTAssertEqual(RootOperations.canDistribute(health: state, busy: busy, hasChain: chain, hasPending: pending, hasBalance: balance, treasuryVerified: treasury), state == .ready && flags == 26)
             }
         }
     }

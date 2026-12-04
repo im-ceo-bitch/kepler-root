@@ -162,7 +162,7 @@ private struct RootWelcome: View {
                     Text(generated).font(.system(.body, design: .monospaced))
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RootDesign.canvas, in: RoundedRectangle(cornerRadius: 14)).privacySensitive()
-                    Text("Сохрани фразу офлайн. Она восстанавливает доступ к управлению и казначейству. Сервер её не получает.")
+                    Text("Сохрани фразу офлайн. Она восстанавливает административный доступ (Root Authority). Ключ казначейства хранится отдельно. Сервер фразу не получает.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Я сохранил фразу", isOn: $backedUp)
                     Button("Сохранить ключ на устройстве") {
@@ -221,14 +221,85 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+private struct RootDevicesSheet: View {
+    @EnvironmentObject private var root: RootStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var owner = ""
+    @State private var outgoing = ""
+    @State private var incoming = ""
+    @State private var approvalKey: String?
+    @State private var approvalProof: RootDeviceProof?
+    @State private var askApproval = false
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            RootPage {
+                RootPanel("Ключ этого устройства") {
+                    Text(root.publicKey).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    TextField("Публичный ключ владельца", text: $owner).modifier(RootFieldStyle())
+                    Button("Создать запрос на подключение") {
+                        outgoing = ""; problem = nil
+                        do { outgoing = try root.deviceEnrollmentProof(owner: owner.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        catch { problem = error.localizedDescription }
+                    }
+                    if !outgoing.isEmpty { ShareLink(item: outgoing) { Label("Передать запрос владельцу (5 минут)", systemImage: "square.and.arrow.up") } }
+                }
+                if root.connected {
+                    RootPanel("Управление доступом") {
+                        if let devices = root.devices {
+                            Text("Только основной владелец может выдавать и отзывать доступ. Его ключ нельзя отозвать здесь.").font(.footnote)
+                            TextField("Вставь запрос устройства", text: $incoming).modifier(RootFieldStyle())
+                            Button("Проверить запрос") {
+                                problem = nil
+                                guard incoming.utf8.count <= 2048,
+                                      let proof = try? JSONDecoder().decode(RootDeviceProof.self, from: Data(incoming.utf8)),
+                                      TrustedDevnet.isHex(proof.public_key, 64) else { problem = "Запрос устройства недействителен."; return }
+                                approvalProof = proof; approvalKey = proof.public_key; askApproval = true
+                            }.disabled(root.busy)
+                            ForEach(devices.devices) { device in
+                                Text(device.public_key).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                Button("Отозвать доступ", role: .destructive) {
+                                    approvalProof = nil; approvalKey = device.public_key; askApproval = true
+                                }.disabled(root.busy)
+                            }
+                        } else {
+                            Button("Загрузить список как владелец") { Task { await root.loadDevices() } }.disabled(root.busy)
+                        }
+                    }
+                }
+                if let error = problem ?? root.error { Text(error).font(.footnote).foregroundStyle(.red) }
+                if let notice = root.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Устройства Root")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } } }
+            .confirmationDialog(approvalProof == nil ? "Отозвать доступ?" : "Разрешить доступ?", isPresented: $askApproval, titleVisibility: .visible) {
+                Button("Подтвердить", role: approvalProof == nil ? .destructive : nil) {
+                    let proof = approvalProof; let target = approvalKey
+                    if proof != nil { incoming = "" }
+                    Task { await root.updateDevice(proof: proof, revoke: proof == nil ? target : nil) }
+                }
+                Button("Отмена", role: .cancel) { }
+            } message: {
+                Text("Сверь полный публичный ключ с устройством: \(approvalKey ?? "—")")
+            }
+        }
+    }
+}
+
 private struct RootConsole: View {
     @EnvironmentObject private var root: RootStore
     @State private var selection: RootSection? = .overview
     @State private var mobileSection: RootSection = .overview
-    @State private var supply = "1000000"
     @State private var recipient = ""
     @State private var amount = ""
-    @State private var confirmCreate = false
+    @State private var showTreasuryImport = false
+    @State private var showRootDevices = false
+    #if os(macOS)
+    @State private var confirmCopyLegacyTreasury = false
+    #endif
+    @State private var treasuryPhrase = ""
+    @State private var confirmRemoveTreasury = false
     @State private var confirmStop = false
     @State private var confirmRestart = false
     @State private var confirmSend = false
@@ -247,7 +318,8 @@ private struct RootConsole: View {
     }
     private var canDistribute: Bool {
         RootOperations.canDistribute(health: health, busy: blocked, hasChain: root.status?.chain != nil,
-            hasPending: root.status?.pending != nil, hasBalance: root.account != nil)
+            hasPending: root.status?.pending != nil, hasBalance: root.account != nil,
+            treasuryVerified: root.treasuryAuthority.isVerified)
     }
     private var fee: UInt64 { SpiderDevnetSigner.baseGas * SpiderDevnetSigner.defaultGasPrice }
     private var units: UInt64? { try? SpiderProtocolV1.amountUnits(amount) }
@@ -300,13 +372,15 @@ private struct RootConsole: View {
         }
         .task {
             while !Task.isCancelled {
-                if !root.busy && !connecting && !confirmSend && !confirmCreate && !confirmStop && !confirmRestart { await root.refresh() }
+                if !root.busy && !connecting && !confirmSend && !showTreasuryImport && !confirmStop && !confirmRestart { await root.refresh() }
                 do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { break }
             }
         }
-        .confirmationDialog("Создать новую тестовую сеть?", isPresented: $confirmCreate, titleVisibility: .visible) {
-            Button("Создать Devnet") { Task { await root.command("/admin/network/create", payload: ["treasury":root.treasuryAddress,"supply_spd":supply]) } }
-        } message: { Text("Будет создано \(supply) тестовых SPD на твой адрес казначейства. Начальное распределение этой сети впоследствии не изменяется.") }
+        .confirmationDialog("Удалить ключ казначейства с устройства?", isPresented: $confirmRemoveTreasury, titleVisibility: .visible) {
+            Button("Удалить с устройства", role: .destructive) { root.removeTreasury() }
+        } message: { Text("Финансовые операции станут недоступны. Без резервной копии фразы восстановить ключ будет невозможно.") }
+        .sheet(isPresented: $showRootDevices) { RootDevicesSheet().environmentObject(root) }
+        .sheet(isPresented: $showTreasuryImport, onDismiss: { treasuryPhrase = "" }) { treasuryImportSheet }
         .confirmationDialog("Остановить все четыре валидатора?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Остановить сеть", role: .destructive) { Task { await root.command("/admin/network/stop") } }
         } message: { Text("Новые переводы будут закрыты. Ожидающие операции останутся в очереди. Root дождётся завершения процессов. Автозапуск будет выключен.") }
@@ -377,7 +451,7 @@ private struct RootConsole: View {
     private var healthExplanation: String {
         switch health {
         case .disconnected: return "Подключи сервер или обнови данные."
-        case .unconfigured: return "Начальное распределение SPD выполняется один раз при создании Devnet."
+        case .unconfigured: return "На сервере нет доверенной Devnet. Создание новой сети из приложения отключено."
         case .stopped: return "Genesis и казначейство сохранены. Запусти процессы, чтобы продолжить."
         case .stopping: return "Шлюз закрывается для новых операций. Валидаторы завершат текущую работу и сохранят журналы."
         case .degraded: return "Не все локальные процессы работают. Проверь валидаторы и RPC."
@@ -404,6 +478,7 @@ private struct RootConsole: View {
                 metric("RPC-шлюз", root.connected ? root.status.map { $0.gateway_running ? "Запущен" : "Остановлен" } ?? "—" : "—", "network")
                 metric("Диск", root.connected ? root.status.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0.free_bytes), countStyle: .file) } ?? "—" : "—", "internaldrive")
             }
+            authorityPanel
             if let notifications = root.status?.notifications {
                 RootPanel("Уведомления") {
                     LabeledContent("APNs", value: notifications.configured ? "Конфигурация обнаружена" : "Не настроен")
@@ -573,25 +648,103 @@ private struct RootConsole: View {
                 }
                 networkPowerPanel
                 RootPanel { Text("Дополнительная эмиссия и изменение состава валидаторов текущим протоколом не поддерживаются.").foregroundStyle(.secondary) }
-            } else if root.connected && root.status?.configured == false {
-                RootPanel("Создать Devnet") {
-                    Text("Начальное количество SPD").font(.caption).foregroundStyle(.secondary)
-                    TextField("1000000", text: $supply).modifier(RootFieldStyle())
-                        #if os(iOS)
-                        .keyboardType(.numberPad)
-                        #endif
-                    Text("Казначейство").font(.caption).foregroundStyle(.secondary)
-                    Text(root.treasuryAddress).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Button("Создать сеть") { confirmCreate = true }.buttonStyle(RootActionStyle()).disabled(!root.connected || blocked || !RootOperations.validSupply(supply))
-                }
-                RootPanel { Text("Создание доступно после установки службы Spyder Node и привязки публичного ключа владельца на Mac.").foregroundStyle(.secondary) }
             } else {
                 ContentUnavailableView("Состояние сети неизвестно", systemImage: "network.slash", description: Text("Подключи Root, чтобы проверить существующую сеть. Новая сеть не будет создана без проверки."))
             }
         }
     }
+    private var authorityPanel: some View {
+        RootPanel("Полномочия") {
+            if let commit = Bundle.main.object(forInfoDictionaryKey: "SpyderGitCommit") as? String,
+               TrustedDevnet.isHex(commit, 40) {
+                LabeledContent("Git commit", value: commit).font(.caption).textSelection(.enabled)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Root Authority · администрирование", systemImage: "person.badge.key").font(.subheadline.weight(.semibold))
+                LabeledContent("Ключ администратора", value: root.publicKey.isEmpty ? "—" : String(root.publicKey.prefix(4)) + "…" + String(root.publicKey.suffix(4)))
+                Button("Устройства Root") { showRootDevices = true }.disabled(blocked)
+                Label(root.rootAuthority.title, systemImage: root.rootAuthority == .verified ? "checkmark.seal.fill" : "questionmark.circle")
+                    .font(.caption).foregroundStyle(root.rootAuthority == .verified ? Color.green : Color.secondary)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Treasury Authority · финансы", systemImage: "banknote").font(.subheadline.weight(.semibold))
+                Text(root.treasuryAddress.isEmpty ? "—" : root.treasuryAddress).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Label(root.treasuryAuthority.title, systemImage: treasuryIcon).font(.caption).foregroundStyle(treasuryColor)
+                if case .mismatch(let reason) = root.treasuryAuthority { Text(reason).font(.caption).foregroundStyle(.red) }
+                switch root.treasuryAuthority {
+                case .notConnected, .mismatch:
+                    Button("Подключить ключ казначейства") { showTreasuryImport = true }
+                        .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked || root.trusted == nil || TreasuryVault.exists)
+                case .connected:
+                    Button("Проверить на сервере") { Task { await root.verifyTreasury() } }
+                        .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked || !root.connected)
+                case .verified:
+                    EmptyView()
+                }
+                #if os(macOS)
+                if root.canCopyLegacyTreasury {
+                    Button("Проверить и скопировать исходный ключ Mac") { confirmCopyLegacyTreasury = true }
+                        .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked)
+                        .confirmationDialog("Проверить и скопировать ключ казны?", isPresented: $confirmCopyLegacyTreasury, titleVisibility: .visible) {
+                            Button("Подтвердить копирование") { root.copyLegacyTreasury() }
+                            Button("Отмена", role: .cancel) { }
+                        } message: {
+                            Text("macOS запросит подтверждение. Копия создаётся только при совпадении ключа Mac и доверенного адреса казны. Исходная запись останется без изменений.")
+                        }
+                }
+                #endif
+                if TreasuryVault.exists {
+                    Button("Удалить ключ казначейства с устройства", role: .destructive) { confirmRemoveTreasury = true }
+                        .buttonStyle(.borderless).font(.caption).disabled(blocked)
+                }
+                Text("Административный ключ не может переводить средства. Перевод подписывается только ключом казначейства, который хранится на этом устройстве и никогда не отправляется на сервер.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var treasuryIcon: String {
+        switch root.treasuryAuthority {
+        case .verified: return "checkmark.seal.fill"
+        case .connected: return "key"
+        case .mismatch: return "xmark.octagon.fill"
+        case .notConnected: return "lock.slash"
+        }
+    }
+    private var treasuryColor: Color {
+        switch root.treasuryAuthority {
+        case .verified: return .green
+        case .connected: return .orange
+        case .mismatch: return .red
+        case .notConnected: return .secondary
+        }
+    }
+    private var treasuryImportSheet: some View {
+        NavigationStack {
+            RootPage {
+                RootPanel("Ключ казначейства") {
+                    Text("Введи исходную фразу казначейства доверенной Devnet. Адрес вычисляется на устройстве и должен совпасть с:").font(.subheadline).foregroundStyle(.secondary)
+                    Text(root.treasuryAddress).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    SecureField("Фраза казначейства", text: $treasuryPhrase).modifier(RootFieldStyle())
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        #endif
+                        .privacySensitive()
+                    Button("Сохранить на устройстве") {
+                        let value = treasuryPhrase; treasuryPhrase = ""
+                        Task { await root.importTreasury(value); if root.treasuryAuthority == .connected { showTreasuryImport = false; if root.connected { await root.verifyTreasury() } } }
+                    }.buttonStyle(RootActionStyle()).disabled(treasuryPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || root.busy)
+                    Text("Фраза хранится только в Keychain этого устройства (без синхронизации, с подтверждением Face ID / код-паролем), не передаётся на сервер и не записывается в журналы. Если адрес не совпадает — ключ не сохраняется.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Treasury Authority")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { treasuryPhrase = ""; showTreasuryImport = false } } }
+        }.frame(minWidth: 320, minHeight: 380)
+    }
     private var treasury: some View {
         RootPage {
+            authorityPanel
             RootPanel("Доступно для выдачи") {
                 Text(root.account.map { formatSPD($0.balances["SPD",default:0]) + " SPD" } ?? "— SPD")
                     .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
@@ -606,7 +759,7 @@ private struct RootConsole: View {
                     Text(pending.id).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Text("Следующая отправка станет доступна после подтверждения или безопасного истечения срока.").foregroundStyle(.secondary)
                     Button("Повторить доставку той же транзакции") { Task { await root.command("/admin/treasury/retry") } }.buttonStyle(RootActionStyle(kind: .secondary))
-                        .disabled(blocked || !networkReady)
+                        .disabled(blocked || !networkReady || !root.treasuryAuthority.isVerified)
                 }
             } else {
                 RootPanel("Выдать тестовые SPD") {
@@ -625,7 +778,9 @@ private struct RootConsole: View {
                         LabeledContent("Всего (макс.)", value: formatSPD(total) + " SPD")
                     }
                     if let formError { Label(formError, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.red) }
-                    if !canDistribute { Text(health == .ready ? (root.balanceNotice ?? "Дождись завершения обновления.") : healthExplanation).font(.footnote).foregroundStyle(.secondary) }
+                    if !root.treasuryAuthority.isVerified {
+                        Label("Финансовые операции заблокированы: Treasury Authority не подтверждена.", systemImage: "lock.fill").font(.footnote).foregroundStyle(.orange)
+                    } else if !canDistribute { Text(health == .ready ? (root.balanceNotice ?? "Дождись завершения обновления.") : healthExplanation).font(.footnote).foregroundStyle(.secondary) }
                     Button("Проверить выдачу") {
                         reviewedRecipient = cleanRecipient; reviewedAmount = amount
                         reviewedGenesis = root.status?.manifest?.genesis_hash ?? ""

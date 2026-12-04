@@ -29,6 +29,41 @@ def private_write(path, value):
 def preimage(server_id, stamp, nonce, method, path, body):
     return ('SPYDER/ROOT/REQUEST/V1\n'+server_id+'\n'+stamp+'\n'+nonce+'\n'+method+'\n'+path+'\n'+hashlib.sha256(body).hexdigest()).encode()
 
+# Two independent authorities (Variant C):
+# * Root Authority: the primary owner key in owner.json and owner-enrolled device keys.
+#   Every /admin request must be signed by an active key; owner-only routes stay restricted.
+# * Treasury Authority: the Ed25519 key whose Spider address equals
+#   manifest.treasury. It is never stored on the server. Every movement of funds
+#   carries its own transaction signature verified here against manifest.treasury
+#   (and again by the gateway and the chain). The admin key alone cannot move funds.
+ADMIN_ROUTES=frozenset({
+    ('GET','/admin/status'),('GET','/admin/audit'),('GET','/admin/notifications'),
+    ('GET','/admin/treasury'),('GET','/admin/authority'),          # read-only views
+    ('POST','/admin/network/create'),('POST','/admin/network/start'),
+    ('POST','/admin/network/stop'),('POST','/admin/network/restart'),
+    ('POST','/admin/wallet-access'),('POST','/admin/network/autostart'),
+    ('GET','/admin/devices'),('POST','/admin/devices/enroll'),('POST','/admin/devices/revoke'),
+    ('POST','/admin/notifications/register'),('POST','/admin/notifications/unregister'),
+})
+TREASURY_ROUTES=frozenset({
+    ('POST','/admin/treasury/transfer'),   # body = transfer signed by the treasury key
+    ('POST','/admin/treasury/retry'),      # re-delivers ONLY an already treasury-signed transfer (re-verified)
+    ('POST','/admin/treasury/authority'),  # proof of treasury key possession (no state change)
+})
+def route_authority(method,path):
+    if (method,path) in TREASURY_ROUTES:return 'treasury'
+    if (method,path) in ADMIN_ROUTES:return 'admin'
+    return None
+
+OWNER_ONLY=frozenset({'/admin/devices','/admin/devices/enroll','/admin/devices/revoke','/admin/network/create','/admin/wallet-access',
+                      '/admin/notifications/register','/admin/notifications/unregister','/admin/network/autostart'})
+
+def device_proof_message(server_id,owner,key,stamp,nonce):
+    return ('SPYDER/ROOT/DEVICE-ENROLL/V1\n'+server_id+'\n'+owner+'\n'+key+'\n'+str(stamp)+'\n'+nonce).encode()
+
+def treasury_proof_message(server_id, chain_id, genesis_hash, treasury, admin_key, stamp, nonce):
+    return ('SPYDER/ROOT/TREASURY-AUTHORITY/V1\n'+server_id+'\n'+chain_id+'\n'+genesis_hash+'\n'+treasury+'\n'+admin_key+'\n'+str(stamp)+'\n'+nonce).encode()
+
 class Rejected(Exception):
     def __init__(self,code,status=400):self.code,self.status=code,status
 
@@ -41,6 +76,7 @@ class RootService:
         self.db=sqlite3.connect(self.home/'admin.sqlite3',check_same_thread=False)
         self.db.execute('CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER, action TEXT, result TEXT)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS root_devices (public_key TEXT PRIMARY KEY, enrolled INTEGER NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS pending (singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT NOT NULL)')
         self.db.commit()
         try:self.notifications = Notifications(self.home)
@@ -57,7 +93,7 @@ class RootService:
         self.gateway_stop=self.home/'stop-gateway'
         self.validator_stop=self.home/'stop-validators'
         self.stop_live_names=set()
-        self.gateway_script=self.engine/'gateway/spider_wallet_gateway.py'
+        self.gateway_script=self.engine/'gateway/spider_wallet_gateway.py';self._gateway_module=None
         # Same read-only block verification as the Blockchain acceptance tool.
         sys.path.insert(0,str(self.engine/'testnet'))
         from local_testnet import verify_block, transaction_id, canonical_genesis
@@ -66,16 +102,53 @@ class RootService:
         key=headers.get('X-Root-Key','');stamp=headers.get('X-Root-Time','');nonce=headers.get('X-Root-Nonce','')
         signature=headers.get('X-Root-Signature','')
         if hasattr(headers,"get_all") and any(len(headers.get_all(h, []))>1 for h in ("X-Root-Key","X-Root-Time","X-Root-Nonce","X-Root-Signature")):raise Rejected("ambiguous_authorization",401)
-        if key!=self.owner or not re.fullmatch(r'[0-9]{10,12}',stamp) or not re.fullmatch(r'[0-9a-f]{32}',nonce):raise Rejected('unauthorized',401)
+        if not HEX64.fullmatch(key) or not re.fullmatch(r'[0-9]{10,12}',stamp) or not re.fullmatch(r'[0-9a-f]{32}',nonce):raise Rejected('unauthorized',401)
         now=int(time.time())
         if abs(now-int(stamp))>60 or not re.fullmatch(r'[0-9a-f]{128}',signature):raise Rejected('expired_or_invalid_signature',401)
         try: Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(bytes.fromhex(signature),preimage(self.server_id,stamp,nonce,method,path,body))
         except Exception: raise Rejected('invalid_signature',401)
         with self.lock:
+            if key!=self.owner:
+                if self.db.execute('SELECT 1 FROM root_devices WHERE public_key=?',(key,)).fetchone() is None:
+                    raise Rejected('unauthorized',401)
+                if path in OWNER_ONLY:raise Rejected('owner_required',403)
             self.db.execute('DELETE FROM nonces WHERE expires < ?',(now,))
             try:self.db.execute('INSERT INTO nonces VALUES (?,?)',(nonce,now+120));self.db.commit()
             except sqlite3.IntegrityError:
                 self.db.rollback();raise Rejected('replayed_request',409)
+        return key
+    def device_command(self,path,b):
+        if path=='/admin/devices':
+            rows=self.db.execute('SELECT public_key,enrolled FROM root_devices ORDER BY public_key').fetchall()
+            return {'owner':self.owner,'devices':[dict(public_key=k,enrolled=t) for k,t in rows]}
+        key=b.get('public_key')
+        if not isinstance(key,str) or not HEX64.fullmatch(key):raise Rejected('invalid_device_key',422)
+        if key==self.owner:raise Rejected('primary_owner_protected',409)
+        now=int(time.time())
+        if path=='/admin/devices/revoke':
+            if set(b)!={'public_key'}:raise Rejected('invalid_device_request',422)
+            with self.db:
+                if not self.db.execute('DELETE FROM root_devices WHERE public_key=?',(key,)).rowcount:
+                    raise Rejected('device_not_registered',404)
+                self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(now,path,key))
+            return {'status':'device_revoked'}
+        if set(b)!={'public_key','timestamp','nonce','signature'}:raise Rejected('invalid_device_request',422)
+        stamp,nonce,sig=b['timestamp'],b['nonce'],b['signature']
+        if type(stamp) is not int or abs(now-stamp)>300 or not isinstance(nonce,str) or not re.fullmatch(r'[0-9a-f]{32}',nonce) or not isinstance(sig,str) or not re.fullmatch(r'[0-9a-f]{128}',sig):
+            raise Rejected('invalid_device_proof',422)
+        manifest=self.manifest()
+        if not manifest:raise Rejected('create_network_first',409)
+        if self.treasury_address_of(key)==manifest['treasury']:raise Rejected('treasury_key_cannot_administer',422)
+        try:Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(bytes.fromhex(sig),device_proof_message(self.server_id,self.owner,key,stamp,nonce))
+        except Exception:raise Rejected('invalid_device_proof',422)
+        try:
+            with self.db:
+                self.db.execute('DELETE FROM nonces WHERE expires < ?',(now,))
+                self.db.execute('INSERT INTO nonces VALUES (?,?)',('device-enroll:'+nonce,stamp+300))
+                self.db.execute('INSERT INTO root_devices VALUES (?,?)',(key,now))
+                self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(now,path,key))
+        except sqlite3.IntegrityError:raise Rejected('device_already_registered_or_proof_used',409)
+        return {'status':'device_enrolled'}
     def log(self,action,result):
         self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(int(time.time()),action,result));self.db.commit()
     def manifest(self):
@@ -133,16 +206,54 @@ class RootService:
                 except (ValueError,sqlite3.Error):pass  # Notification failure cannot alter finality.
             return None
         return {k:v for k,v in item.items() if k!='signed'}
-    def transfer(self,b):
-        m=self.manifest()
-        if not m:raise Rejected('create_network_first',409)
-        import importlib.util
-        spec=importlib.util.spec_from_file_location('spider_wallet_gateway',self.gateway_script)
-        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    def gateway_module(self):
+        if self._gateway_module is None:
+            import importlib.util
+            spec=importlib.util.spec_from_file_location('spider_wallet_gateway',self.gateway_script)
+            module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+            self._gateway_module=module
+        return self._gateway_module
+    def treasury_address_of(self,public_key):
+        if not isinstance(public_key,str) or not HEX64.fullmatch(public_key):raise Rejected('invalid_treasury_signature',422)
+        try:return self.gateway_module().pubkey_address(bytes.fromhex(public_key))
+        except ValueError:raise Rejected('invalid_treasury_signature',422)
+    def treasury_transaction(self,b,m):
+        """Treasury Authority gate: a valid signature by the manifest.treasury key, else reject."""
+        if not isinstance(b,dict):raise Rejected('invalid_treasury_signature',422)
+        if self.treasury_address_of(b.get('public_key'))!=m['treasury']:raise Rejected('treasury_authority_required',403)
+        module=self.gateway_module()
         try:
+            # Verifies canonical encoding, Ed25519 signature and sender == address(public_key).
             txid=module.transaction_id(b)
             if b['payload']['sender']!=m['treasury'] or b['payload']['asset_id']!='SPD' or b['payload']['chain_id']!=m['chain_id']:raise ValueError()
         except Exception:raise Rejected('invalid_treasury_signature',422)
+        return txid
+    def treasury_authority(self,b,actor=None):
+        """Stateless proof that the caller currently holds the treasury key. Grants nothing by itself."""
+        m=self.manifest()
+        if not m:raise Rejected('create_network_first',409)
+        if set(b)!={'public_key','signature','timestamp','nonce'} or type(b['timestamp']) is not int or not isinstance(b['nonce'],str) or not re.fullmatch(r'[0-9a-f]{32}',b['nonce']) or not isinstance(b['signature'],str) or not re.fullmatch(r'[0-9a-f]{128}',b['signature']):
+            raise Rejected('invalid_treasury_proof',422)
+        if self.treasury_address_of(b['public_key'])!=m['treasury']:raise Rejected('treasury_authority_required',403)
+        now=int(time.time())
+        if abs(now-b['timestamp'])>60:raise Rejected('treasury_proof_expired',422)
+        message=treasury_proof_message(self.server_id,m['chain_id'],m['genesis_hash'],m['treasury'],actor or self.owner,b['timestamp'],b['nonce'])
+        try:Ed25519PublicKey.from_public_bytes(bytes.fromhex(b['public_key'])).verify(bytes.fromhex(b['signature']),message)
+        except Exception:raise Rejected('invalid_treasury_signature',422)
+        self.db.execute('DELETE FROM nonces WHERE expires < ?',(now,))
+        try:self.db.execute('INSERT INTO nonces VALUES (?,?)',('treasury-proof:'+b['nonce'],now+120));self.db.commit()
+        except sqlite3.IntegrityError:
+            self.db.rollback();raise Rejected('replayed_request',409)
+        return {'status':'treasury_verified','address':m['treasury']}
+    def authority(self,actor=None):
+        m=self.manifest()
+        return {'admin':{'public_key':actor or self.owner,'verified':True},
+                'treasury':{'address':m['treasury'] if m else None,'key_on_server':False,'proof':'SPYDER/ROOT/TREASURY-AUTHORITY/V1'},
+                'routes':{'admin':sorted(p for _,p in ADMIN_ROUTES),'treasury':sorted(p for _,p in TREASURY_ROUTES)}}
+    def transfer(self,b):
+        m=self.manifest()
+        if not m:raise Rejected('create_network_first',409)
+        txid=self.treasury_transaction(b,m)
         if not self.desired_running or self.stopping:raise Rejected('network_not_running',503)
         health=self.consensus()
         if health['state']!='agreed':raise Rejected('four_validator_agreement_required',503)
@@ -168,7 +279,8 @@ class RootService:
         return {'id':i,'running':p is not None and code is None,
                 'exit_code':code,'pid':p.pid if p is not None and code is None else None}
     def configure(self,b):
-        if self.network.exists():raise Rejected('network_already_exists',409)
+        # Never replace or overlay an existing manifest/genesis (including a dangling symlink).
+        if self.network.exists() or self.network.is_symlink():raise Rejected('network_already_exists',409)
         if set(b)!= {'treasury','supply_spd'} or not ADDRESS.fullmatch(str(b['treasury'])):raise Rejected('invalid_treasury')
         amount=str(b['supply_spd'])
         if not re.fullmatch(r'[1-9][0-9]{0,9}',amount) or int(amount)>9_999_999_999:raise Rejected('supply_must_be_positive_integer_up_to_9999999999')
@@ -443,16 +555,21 @@ class RootService:
                 # Never restart a signer or stop the HTTP service because monitoring failed.
                 self.notifications.last_error='monitor_cycle_failed'
 
-    def handle(self,method,path,body):
+    def handle(self,method,path,body,actor=None):
         with self.lock:
             if self.monitor_stop.is_set():raise Rejected('service_shutting_down',503)
+            if route_authority(method,path) is None:raise Rejected('not_found',404)
             b=json.loads(body or b'{}')
             if not isinstance(b,dict):raise Rejected('invalid_json')
             if method=='GET' and path=='/admin/status':return self.status()
+            if path in ('/admin/devices','/admin/devices/enroll','/admin/devices/revoke'):
+                if actor!=self.owner:raise Rejected('owner_required',403)
+                return self.device_command(path,b)
+            if method=='GET' and path=='/admin/authority':return self.authority(actor)
             if method=='GET' and path=='/admin/notifications':return self.notifications.status()
             if method=='POST' and path in ('/admin/notifications/register','/admin/notifications/unregister'):
                 if set(b)!= {'device_token','environment'} or not isinstance(b['device_token'],str) or not TOKEN.fullmatch(b['device_token']) or b['environment'] not in ENV:raise Rejected('invalid_subscription')
-                return self.notifications.subscribe('root',self.owner,b['device_token'],b['environment'],'',0,path.rsplit('/',1)[1])
+                return self.notifications.subscribe('root',actor or self.owner,b['device_token'],b['environment'],'',0,path.rsplit('/',1)[1])
             if method=='GET' and path=='/admin/audit':
                 rows=self.db.execute('SELECT id,at,action,result FROM audit ORDER BY id DESC LIMIT 100').fetchall()
                 return {'entries':[dict(zip(['id','at','action','result'],r)) for r in rows]}
@@ -468,6 +585,7 @@ class RootService:
                 row=self.db.execute('SELECT payload FROM pending WHERE singleton=1').fetchone()
                 result=self.transfer(json.loads(row[0])['signed'])
             elif method=='POST' and path=='/admin/treasury/transfer': result=self.transfer(b)
+            elif method=='POST' and path=='/admin/treasury/authority': result=self.treasury_authority(b,actor)
             elif method=='POST' and path=='/admin/network/create': result=self.configure(b)
             elif method=='POST' and path=='/admin/network/start': result=self.start()
             elif method=='POST' and path=='/admin/network/stop': result=self.stop()
@@ -505,8 +623,10 @@ class Handler(BaseHTTPRequestHandler):
                 if len(self.headers.get_all('Authorization',[]))!=1:raise Rejected('unauthorized',401)
                 with self.server.root.lock:data=self.server.root.wallet_notifications(self.headers,self.path,body)
             else:
-                self.server.root.authorize(self.headers,self.command,self.path,body)
-                data=self.server.root.handle(self.command,self.path,body)
+                # Serialize the authorization decision with execution and revocation.
+                with self.server.root.lock:
+                    actor=self.server.root.authorize(self.headers,self.command,self.path,body)
+                    data=self.server.root.handle(self.command,self.path,body,actor=actor)
             self.reply(200,data)
         except Rejected as e:self.reply(e.status,{'error':e.code})
         except (ValueError,TypeError,KeyError):self.reply(400,{'error':'invalid_request'})
@@ -536,7 +656,10 @@ def initialize(home,key):
     private_write(path,encoded({'public_key':key,'server_id':secrets.token_hex(16)}))
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--home',required=True);p.add_argument('--engine',required=True);p.add_argument('--owner-public-key');p.add_argument('--init-only',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--home',required=True);p.add_argument('--engine',required=True);p.add_argument('--owner-public-key');p.add_argument('--init-only',action='store_true')
+    # Loopback only. Default 29100 is the production port; others are for isolated tests.
+    p.add_argument('--port',type=int,default=29100);a=p.parse_args()
+    if not 1024<=a.port<=65535:raise SystemExit('invalid --port')
     if a.owner_public_key:initialize(a.home,a.owner_public_key)
     if a.init_only:return
     # A per-home process lock prevents two services from sharing validator journals.
@@ -548,7 +671,7 @@ def main():
     shutdown_requested=threading.Event()
     def quit_service(*_):shutdown_requested.set()
     signal.signal(signal.SIGTERM,quit_service)
-    server=Server(('127.0.0.1',29100),Handler);server.root=root
+    server=Server(('127.0.0.1',a.port),Handler);server.root=root
     server.timeout=.5
     # Legacy autostart was written on every Start. Require an explicit opt-in
     # to launch validators at login after this update.
