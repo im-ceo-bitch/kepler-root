@@ -42,6 +42,7 @@ ADMIN_ROUTES=frozenset({
     ('POST','/admin/network/create'),('POST','/admin/network/start'),
     ('POST','/admin/network/stop'),('POST','/admin/network/restart'),
     ('POST','/admin/wallet-access'),('POST','/admin/network/autostart'),
+    ('POST','/admin/pair/create'),('POST','/admin/pair/status'),('POST','/admin/pair/approve'),
     ('GET','/admin/devices'),('POST','/admin/devices/enroll'),('POST','/admin/devices/revoke'),
     ('POST','/admin/notifications/register'),('POST','/admin/notifications/unregister'),
 })
@@ -55,7 +56,9 @@ def route_authority(method,path):
     if (method,path) in ADMIN_ROUTES:return 'admin'
     return None
 
-OWNER_ONLY=frozenset({'/admin/devices','/admin/devices/enroll','/admin/devices/revoke','/admin/network/create','/admin/wallet-access',
+PAIR_CLAIM='/pair/claim'
+PAIR_OWNER=frozenset({'/admin/pair/create','/admin/pair/status','/admin/pair/approve'})
+OWNER_ONLY=PAIR_OWNER | frozenset({'/admin/devices','/admin/devices/enroll','/admin/devices/revoke','/admin/network/create','/admin/wallet-access',
                       '/admin/notifications/register','/admin/notifications/unregister','/admin/network/autostart'})
 
 def device_proof_message(server_id,owner,key,stamp,nonce):
@@ -77,6 +80,7 @@ class RootService:
         self.db.execute('CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER, action TEXT, result TEXT)')
         self.db.execute('CREATE TABLE IF NOT EXISTS root_devices (public_key TEXT PRIMARY KEY, enrolled INTEGER NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS root_pairing (singleton INTEGER PRIMARY KEY CHECK(singleton=1), invitation TEXT NOT NULL, expires INTEGER NOT NULL, public_key TEXT)')
         self.db.execute('CREATE TABLE IF NOT EXISTS pending (singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT NOT NULL)')
         self.db.commit()
         try:self.notifications = Notifications(self.home)
@@ -107,6 +111,9 @@ class RootService:
         if abs(now-int(stamp))>60 or not re.fullmatch(r'[0-9a-f]{128}',signature):raise Rejected('expired_or_invalid_signature',401)
         try: Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(bytes.fromhex(signature),preimage(self.server_id,stamp,nonce,method,path,body))
         except Exception: raise Rejected('invalid_signature',401)
+        # Claim is signed by an as-yet unenrolled key, with no access to admin routes.
+        # The invitation and claim row enforce single use without allocating nonce rows.
+        if method=='POST' and path==PAIR_CLAIM:return key
         with self.lock:
             if key!=self.owner:
                 if self.db.execute('SELECT 1 FROM root_devices WHERE public_key=?',(key,)).fetchone() is None:
@@ -117,6 +124,43 @@ class RootService:
             except sqlite3.IntegrityError:
                 self.db.rollback();raise Rejected('replayed_request',409)
         return key
+    def pairing(self,path,b,actor):
+        now=int(time.time())
+        if path!=PAIR_CLAIM and actor!=self.owner:raise Rejected('owner_required',403)
+        if path=='/admin/pair/create':
+            if b:raise Rejected('invalid_pairing_request',422)
+            ticket=secrets.token_hex(32); expires=now+180
+            with self.db:self.db.execute('INSERT OR REPLACE INTO root_pairing VALUES (1,?,?,NULL)',(ticket,expires))
+            return dict(invitation=ticket,expires=expires,server_id=self.server_id)
+        fields={'invitation','public_key'} if path=='/admin/pair/approve' else {'invitation'}
+        ticket=b.get('invitation')
+        if set(b)!=fields or not isinstance(ticket,str) or not HEX64.fullmatch(ticket):
+            raise Rejected('invalid_pairing_request',422)
+        row=self.db.execute('SELECT invitation,expires,public_key FROM root_pairing WHERE singleton=1').fetchone()
+        if not row or row[1]<=now or not hmac.compare_digest(row[0],ticket):raise Rejected('pairing_unavailable',404)
+        if path=='/admin/pair/status':return dict(expires=row[1],public_key=row[2])
+        if path==PAIR_CLAIM:
+            key=actor
+            if row[2] is not None:raise Rejected('pairing_already_claimed',409)
+        else:
+            key=b['public_key']
+            if key!=row[2]:raise Rejected('pairing_claim_changed',409)
+        if not isinstance(key,str) or not HEX64.fullmatch(key):raise Rejected('invalid_device_key',422)
+        if key==self.owner:raise Rejected('primary_owner_protected',409)
+        manifest=self.manifest()
+        if not manifest:raise Rejected('create_network_first',409)
+        if self.treasury_address_of(key)==manifest['treasury']:raise Rejected('treasury_key_cannot_administer',422)
+        if self.db.execute('SELECT 1 FROM root_devices WHERE public_key=?',(key,)).fetchone():
+            raise Rejected('device_already_registered',409)
+        with self.db:
+            if path==PAIR_CLAIM:
+                self.db.execute('UPDATE root_pairing SET public_key=? WHERE singleton=1',(key,))
+                return {'status':'awaiting_approval'}
+            self.db.execute('INSERT INTO root_devices VALUES (?,?)',(key,now))
+            self.db.execute('DELETE FROM root_pairing WHERE singleton=1')
+            self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(now,path,key))
+        return {'status':'device_enrolled'}
+
     def device_command(self,path,b):
         if path=='/admin/devices':
             rows=self.db.execute('SELECT public_key,enrolled FROM root_devices ORDER BY public_key').fetchall()
@@ -558,9 +602,12 @@ class RootService:
     def handle(self,method,path,body,actor=None):
         with self.lock:
             if self.monitor_stop.is_set():raise Rejected('service_shutting_down',503)
-            if route_authority(method,path) is None:raise Rejected('not_found',404)
+            claim=method=='POST' and path==PAIR_CLAIM
+            if not claim and route_authority(method,path) is None:raise Rejected('not_found',404)
+            if (claim or path in PAIR_OWNER) and len(body)>512:raise Rejected('body_too_large',413)
             b=json.loads(body or b'{}')
             if not isinstance(b,dict):raise Rejected('invalid_json')
+            if claim or path in PAIR_OWNER:return self.pairing(path,b,actor)
             if method=='GET' and path=='/admin/status':return self.status()
             if path in ('/admin/devices','/admin/devices/enroll','/admin/devices/revoke'):
                 if actor!=self.owner:raise Rejected('owner_required',403)

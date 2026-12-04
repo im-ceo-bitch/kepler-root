@@ -100,6 +100,40 @@ class AuthorityTests(unittest.TestCase):
     def pending(self): return self.root.db.execute('SELECT * FROM pending').fetchone()
 
     # --- Root Authority ---------------------------------------------------
+    def test_qr_pairing_requires_owner_approval_and_is_one_time(self):
+        create='/admin/pair/create'; status='/admin/pair/status'; approve='/admin/pair/approve'; claim='/pair/claim'
+        device=Ed25519PrivateKey.generate(); other=Ed25519PrivateKey.generate()
+        code, invitation=self.call('POST',create,{})
+        self.assertEqual(code,200)
+        self.assertEqual(invitation['server_id'],self.root.server_id)
+        ticket={'invitation':invitation['invitation']}
+        self.assertEqual(self.call('POST',claim,ticket,key=device,server_id='0'*32)[0],401)
+        self.assertEqual(self.call('POST',claim,ticket,key=self.treasury)[0],422)
+        self.assertEqual(self.call('POST',claim,ticket,key=device),(200,{'status':'awaiting_approval'}))
+        self.assertEqual(self.call('POST',claim,ticket,key=other)[0],409)
+        self.assertEqual(self.call('GET','/admin/status',key=device)[0],401)
+        self.assertEqual(self.call('POST',status,ticket,key=device)[0],401)
+        self.assertEqual(self.call('POST',status,ticket)[1]['public_key'],public(device))
+        self.assertEqual(self.call('POST',approve,dict(ticket,public_key=public(other)))[0],409)
+        self.assertEqual(self.call('POST',approve,dict(ticket,public_key=public(device))),(200,{'status':'device_enrolled'}))
+        self.assertEqual(self.call('GET','/admin/status',key=device)[0],200)
+        self.assertEqual(self.call('POST',create,{},key=device)[0],403)
+        self.assertEqual(self.call('POST',claim,ticket,key=other)[0],404)
+        self.assertEqual(self.call('POST','/admin/devices/revoke',{'public_key':public(device)})[0],200)
+        self.assertEqual(self.call('GET','/admin/status',key=device)[0],401)
+
+    def test_qr_pairing_expiry_and_rotation(self):
+        create='/admin/pair/create'; claim='/pair/claim'; approve='/admin/pair/approve'
+        first=self.call('POST',create,{})[1]['invitation']
+        second=self.call('POST',create,{})[1]['invitation']
+        device=Ed25519PrivateKey.generate()
+        self.assertEqual(self.call('POST',claim,{'invitation':first},key=device)[0],404)
+        self.assertEqual(self.call('POST',claim,{'invitation':second},key=device)[0],200)
+        with self.root.lock, self.root.db:
+            self.root.db.execute('UPDATE root_pairing SET expires=?',(int(time.time()),))
+        self.assertEqual(self.call('POST',approve,{'invitation':second,'public_key':public(device)})[0],404)
+        self.assertEqual(self.call('GET','/admin/status',key=device)[0],401)
+
     def test_foreign_admin_key_is_401(self):
         status, body = self.call('GET', '/admin/status', key=Ed25519PrivateKey.generate())
         self.assertEqual((status, body['error']), (401, 'unauthorized'))
