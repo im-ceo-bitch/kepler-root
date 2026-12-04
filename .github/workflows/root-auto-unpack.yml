@@ -18,12 +18,25 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+      - name: Detect archive in the checked-out source
+        id: archive
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(root-update*.zip)
+          if (( ${#archives[@]} == 0 )); then
+            echo 'No update archive to apply.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Validate and unpack root-update ZIP
+        if: steps.archive.outputs.present == 'true'
         shell: bash
         run: |
           set -euo pipefail
           python3 ci/unpack.py
       - name: Commit the applied update
+        if: steps.archive.outputs.present == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -37,6 +50,7 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/root-applied-revision.txt"
           echo 'Update unpacked. The TestFlight workflow will start via workflow_run.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        if: steps.archive.outputs.present == 'true'
         with:
           name: root-applied-revision
           path: ${{ runner.temp }}/root-applied-revision.txt

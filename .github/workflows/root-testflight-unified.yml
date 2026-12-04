@@ -13,11 +13,29 @@ concurrency:
   group: spyder-root-testflight
   cancel-in-progress: false
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.source.outputs.ready }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          SOURCE_RESULT: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$SOURCE_RESULT" == success && "$SOURCE_REPO" == "$GITHUB_REPOSITORY" && "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts?name=root-applied-revision" --jq '[.artifacts[] | select(.name == "root-applied-revision" and .expired == false)] | length')"
+            if [[ "$count" == 1 ]]; then echo 'ready=true' >> "$GITHUB_OUTPUT"; fi
+          fi
   testflight:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+    needs: source
+    if: needs.source.outputs.ready == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 120
     defaults:
