@@ -26,6 +26,8 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Камера нужна, чтобы отсканировать приглашение Spyder Root.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID защищает административный ключ Spyder Root и подтверждает операции.</string>
 	<key>SpyderRootServerURL</key>

@@ -146,7 +146,7 @@ final class RootAPI {
     }
     func request<T: Decodable>(path: String, method: String = "GET", body: Data = Data(),
                                key: Curve25519.Signing.PrivateKey? = nil, serverID: String = "") async throws -> T {
-        guard path.hasPrefix("/admin/") || path == "/health" else { throw RootFailure.message("Некорректный маршрут.") }
+        guard path.hasPrefix("/admin/") || path == "/health" || (path == "/pair/claim" && method == "POST" && key != nil) else { throw RootFailure.message("Некорректный маршрут.") }
         var req = URLRequest(url: origin.appendingPathComponent(String(path.dropFirst())))
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")

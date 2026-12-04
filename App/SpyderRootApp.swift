@@ -1,4 +1,11 @@
 import SwiftUI
+import CoreImage.CIFilterBuiltins
+import Vision
+import UniformTypeIdentifiers
+#if os(iOS)
+import VisionKit
+import AVFoundation
+#endif
 
 @main struct SpyderRootApp: App {
     @StateObject private var root = RootStore()
@@ -41,7 +48,7 @@ struct RootScene: View {
 // Shared visual system for iPhone, iPad and macOS. Semantic colors follow appearance.
 private enum RootDesign {
     static let accent = Color(red: 215.0 / 255, green: 25.0 / 255, blue: 32.0 / 255)
-    static let radius: CGFloat = 14
+    static let radius: CGFloat = 20
     static let spacing: CGFloat = 16
     static let canvas = Color.primary.opacity(0.025)
     static let line = Color.primary.opacity(0.09)
@@ -66,6 +73,14 @@ private struct RootActionStyle: ButtonStyle {
             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(kind == .primary ? Color.clear : RootDesign.line, lineWidth: 1) }
             .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.38)
             .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private extension View {
+    @ViewBuilder func rootPrimaryAction() -> some View {
+        if #available(iOS 26, macOS 26, *) {
+            buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large)
+        } else { buttonStyle(RootActionStyle()) }
     }
 }
 
@@ -131,6 +146,7 @@ private struct RootWelcome: View {
     @State private var generated = ""
     @State private var backedUp = false
     @FocusState private var phraseFocused: Bool
+    @State private var showPair = false
     var body: some View {
         RootPage {
             VStack(spacing: 12) {
@@ -154,6 +170,8 @@ private struct RootWelcome: View {
                         if root.busy { ProgressView().tint(.secondary) }
                         else { Label("Открыть Root", systemImage: "lock.open") }
                     }.buttonStyle(RootActionStyle()).disabled(root.busy)
+                    Button { showPair = true } label: { Label("Подключить по QR", systemImage: "qrcode.viewfinder") }
+                        .buttonStyle(RootActionStyle(kind: .secondary)).disabled(root.busy)
                 }
             } else if !generated.isEmpty {
                 RootPanel("Резервная копия ключа") {
@@ -185,6 +203,9 @@ private struct RootWelcome: View {
                         if root.busy { ProgressView().tint(.secondary) }
                         else { Label("Войти", systemImage: "arrow.right") }
                     }.buttonStyle(RootActionStyle()).disabled(phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || root.busy)
+                    Button { phraseFocused = false; showPair = true } label: {
+                        Label("Подключить по QR", systemImage: "qrcode.viewfinder")
+                    }.buttonStyle(RootActionStyle(kind: .secondary)).disabled(root.busy)
                     Divider()
                     Text("Первый запуск?").font(.subheadline.weight(.medium))
                     Button { phraseFocused = false; do { generated = try RootIdentity.generate(); backedUp = false } catch { root.error = error.localizedDescription } } label: {
@@ -200,8 +221,9 @@ private struct RootWelcome: View {
         }
         .frame(maxWidth: 480).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RootDesign.canvas)
+        .sheet(isPresented: $showPair) { RootPairJoin() }
         .onChange(of: phase) { _, next in
-            if next == .background { phrase = ""; generated = ""; backedUp = false; phraseFocused = false }
+            if next == .background { showPair = false; phrase = ""; generated = ""; backedUp = false; phraseFocused = false }
         }
     }
 }
@@ -222,6 +244,198 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+private struct RootPairJoin: View {
+    @EnvironmentObject private var root: RootStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var importer = false
+    @State private var camera = false
+    @State private var payload: String?
+    @State private var comparison: String?
+    @State private var failure: String?
+    var body: some View {
+        NavigationStack {
+            RootPage {
+                RootPanel("Подключение устройства") {
+                    if let comparison {
+                        Text(comparison).font(.title.monospaced().bold())
+                        Text("Сравни этот код с кодом на устройстве владельца. Если они совпадают, подтверди подключение на устройстве владельца.")
+                        Button("Владелец подтвердил") {
+                            Task {
+                                failure = nil
+                                do { try await root.finishPairing(); dismiss() }
+                                catch { failure = "Сервер пока не подтвердил доступ. Проверь подтверждение на устройстве владельца." }
+                            }
+                        }.rootPrimaryAction().disabled(root.busy)
+                    } else if payload != nil && failure == nil {
+                        ProgressView("Отправляем запрос…")
+                    } else {
+                        Text("Открой приглашение на устройстве владельца.").foregroundStyle(.secondary)
+                        #if os(iOS)
+                        if DataScannerViewController.isSupported {
+                            Button { Task { await openCamera() } } label: { Label("Сканировать QR", systemImage: "qrcode.viewfinder") }
+                                .buttonStyle(RootActionStyle())
+                        }
+                        #endif
+                        Button { importer = true } label: { Label("Открыть изображение QR", systemImage: "photo") }
+                            .buttonStyle(RootActionStyle(kind: .secondary))
+                    }
+                    if let failure { Text(failure).foregroundStyle(.secondary).font(.footnote) }
+                }
+            }.navigationTitle("Подключение по QR")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+        }
+        .frame(minWidth: 300, minHeight: 300)
+        .task(id: payload) {
+            guard let payload else { return }
+            do { comparison = try await root.claimPairing(.init(qr: payload)) }
+            catch {
+                if !Task.isCancelled { failure = "Не удалось отправить запрос. Проверь адрес сервера и отсканируй новое приглашение."; self.payload = nil }
+            }
+        }
+        .fileImporter(isPresented: $importer, allowedContentTypes: [.image]) { result in
+            do {
+                let url = try result.get()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard values.isRegularFile == true, let count = values.fileSize, count <= 10_000_000 else {
+                    throw RootFailure.message("Выбери изображение размером до 10 МБ.")
+                }
+                let scan = VNDetectBarcodesRequest(); scan.symbologies = [.qr]
+                try VNImageRequestHandler(url: url).perform([scan])
+                let codes = (scan.results ?? []).compactMap(\.payloadStringValue).filter { $0.hasPrefix("spyder-root-pair-v1:") }
+                guard codes.count == 1, let code = codes.first else { throw RootFailure.message("На изображении должно быть одно приглашение Spyder Root.") }
+                accept(code)
+            } catch { failure = "Не удалось прочитать QR с этого изображения." }
+        }
+        #if os(iOS)
+        .sheet(isPresented: $camera) {
+            RootPairScanner { code in
+                camera = false
+                if let code { accept(code) }
+                else { failure = "Камера недоступна. Открой изображение QR или разреши доступ к камере в настройках." }
+            }
+            .presentationDragIndicator(.visible)
+        }
+        #endif
+    }
+    private func accept(_ code: String) { failure = nil; payload = code }
+    #if os(iOS)
+    private func openCamera() async {
+        guard await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable else {
+            failure = "Камера недоступна. Открой изображение QR или разреши доступ к камере в настройках."; return
+        }
+        camera = true
+    }
+    #endif
+}
+
+#if os(iOS)
+private struct RootPairScanner: UIViewControllerRepresentable {
+    let outcome: (String?) -> Void
+    func makeCoordinator() -> Reader { Reader(outcome) }
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced,
+            recognizesMultipleItems: false, isGuidanceEnabled: true, isHighlightingEnabled: true)
+        scanner.delegate = context.coordinator
+        DispatchQueue.main.async { [weak scanner] in
+            guard let scanner else { return }
+            do { try scanner.startScanning() } catch { context.coordinator.finish(scanner, nil) }
+        }
+        return scanner
+    }
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {}
+    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Reader) { scanner.stopScanning() }
+    @MainActor final class Reader: NSObject, DataScannerViewControllerDelegate {
+        let outcome: (String?) -> Void
+        var done = false
+        init(_ outcome: @escaping (String?) -> Void) { self.outcome = outcome }
+        func finish(_ scanner: DataScannerViewController, _ value: String?) {
+            guard !done else { return }; done = true; scanner.stopScanning(); outcome(value)
+        }
+        func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
+            for item in items {
+                if case .barcode(let barcode) = item, let value = barcode.payloadStringValue, value.hasPrefix("spyder-root-pair-v1:") {
+                    finish(scanner, value); return
+                }
+            }
+        }
+        func dataScanner(_ scanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            finish(scanner, nil)
+        }
+    }
+}
+#endif
+
+private struct RootPairImage: View {
+    let payload: String
+    var body: some View {
+        if let image = makeImage() {
+            Image(decorative: image, scale: 1).resizable().interpolation(.none).scaledToFit()
+                .frame(maxWidth: 218).padding(16).background(.white, in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityLabel("Одноразовый QR-код подключения")
+        }
+    }
+    private func makeImage() -> CGImage? {
+        let filter = CIFilter.qrCodeGenerator(); filter.message = Data(payload.utf8); filter.correctionLevel = "M"
+        guard let image = filter.outputImage else { return nil }
+        return CIContext().createCGImage(image, from: image.extent)
+    }
+}
+
+private struct RootPairOwner: View {
+    @EnvironmentObject private var root: RootStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var ticket: RootStore.PairInvitation?
+    @State private var claim: String?
+    @State private var failure: String?
+    @State private var processing = false
+    var body: some View {
+        NavigationStack {
+            RootPage {
+                RootPanel("Подключить устройство") {
+                    if let ticket, ticket.valid {
+                        if let claim {
+                            Text(ticket.comparison(claim)).font(.title.monospaced().bold())
+                            Text("Сравни коды на обоих экранах. Подтверждай только совпадающий код.")
+                            Button("Коды совпадают — подтвердить") {
+                                processing = true
+                                Task {
+                                    defer { processing = false }
+                                    do { try await root.approvePairing(ticket, target: claim); dismiss() }
+                                    catch { failure = "Доступ не подтверждён. Проверь подтверждение системы или создай новый QR." }
+                                }
+                            }.rootPrimaryAction().disabled(processing)
+                        } else {
+                            RootPairImage(payload: ticket.qr)
+                            Text("Открой Spyder Root на втором устройстве и сканируй QR. Приглашение действует 3 минуты.")
+                        }
+                    } else if failure == nil { ProgressView("Создаём приглашение…") }
+                    if let failure { Text(failure).font(.footnote).foregroundStyle(.secondary) }
+                }
+            }.navigationTitle("Новое устройство")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() }.disabled(processing) } }
+        }
+        .frame(minWidth: 310, minHeight: 320)
+        .task {
+            do {
+                let next = try await root.createPairInvitation(); ticket = next
+                while next.valid && !Task.isCancelled {
+                    if let target = try await root.pairingClaim(next) { claim = target; break }
+                    try await Task.sleep(for: .seconds(2))
+                }
+                if claim != nil {
+                    let wait = max(0, Double(next.expires) - Date().timeIntervalSince1970)
+                    try await Task.sleep(for: .seconds(wait))
+                }
+                if !Task.isCancelled { ticket = nil; failure = "Приглашение истекло. Закрой окно и создай новый QR." }
+            } catch {
+                if !Task.isCancelled { ticket = nil; failure = "Не удалось получить приглашение от сервера." }
+            }
+        }
+    }
+}
+
 private struct RootDevicesSheet: View {
     @EnvironmentObject private var root: RootStore
     @Environment(\.dismiss) private var dismiss
@@ -232,11 +446,23 @@ private struct RootDevicesSheet: View {
     @State private var approvalProof: RootDeviceProof?
     @State private var askApproval = false
     @State private var problem: String?
+    @State private var showPairOwner = false
+    @State private var showPairJoin = false
 
     var body: some View {
         NavigationStack {
             RootPage {
-                RootPanel("Ключ этого устройства") {
+                RootPanel {
+                    if root.devices?.owner == root.publicKey {
+                        Button { showPairOwner = true } label: { Label("Подключить устройство", systemImage: "qrcode") }
+                            .buttonStyle(RootActionStyle()).disabled(root.busy)
+                    } else if !root.connected {
+                        Button { showPairJoin = true } label: { Label("Подключить по QR", systemImage: "qrcode.viewfinder") }
+                            .buttonStyle(RootActionStyle()).disabled(root.busy)
+                    }
+                }
+                RootPanel {
+                    DisclosureGroup("Восстановление и совместимость") {
                     Text(root.publicKey).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     TextField("Публичный ключ владельца", text: $owner).modifier(RootFieldStyle())
                     Button("Создать запрос на подключение") {
@@ -245,6 +471,7 @@ private struct RootDevicesSheet: View {
                         catch { problem = error.localizedDescription }
                     }
                     if !outgoing.isEmpty { ShareLink(item: outgoing) { Label("Передать запрос владельцу (5 минут)", systemImage: "square.and.arrow.up") } }
+                    }
                 }
                 if root.connected {
                     RootPanel("Управление доступом") {
@@ -272,7 +499,10 @@ private struct RootDevicesSheet: View {
                 if let error = problem ?? root.error { Text(error).font(.footnote).foregroundStyle(.red) }
                 if let notice = root.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }
-            .navigationTitle("Устройства Root")
+            .navigationTitle("Устройства")
+            .task { if root.connected { await root.loadDevices() } }
+            .sheet(isPresented: $showPairOwner) { RootPairOwner() }
+            .sheet(isPresented: $showPairJoin) { RootPairJoin() }
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } } }
             .confirmationDialog(approvalProof == nil ? "Отозвать доступ?" : "Разрешить доступ?", isPresented: $askApproval, titleVisibility: .visible) {
                 Button("Подтвердить", role: approvalProof == nil ? .destructive : nil) {

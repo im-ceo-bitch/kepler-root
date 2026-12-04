@@ -116,6 +116,93 @@ import CryptoKit
             } else if epoch == sessionEpoch { audit = [] }
         } catch { if epoch == sessionEpoch { connected = false; account = nil; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
     }
+    struct PairInvitation: Codable, Equatable {
+        let invitation: String
+        let expires: Int
+        let server_id: String
+        var valid: Bool {
+            let remaining = Double(expires) - Date().timeIntervalSince1970
+            return TrustedDevnet.isHex(invitation, 64) && TrustedDevnet.isHex(server_id, 32) && remaining > 0 && remaining <= 210
+        }
+        var qr: String { (try? JSONEncoder().encode(self)).map { "spyder-root-pair-v1:" + $0.base64EncodedString() } ?? "" }
+        init(qr: String) throws {
+            let prefix = "spyder-root-pair-v1:"
+            guard qr.utf8.count < 512, qr.hasPrefix(prefix), let data = Data(base64Encoded: String(qr.dropFirst(prefix.count))) else {
+                throw RootFailure.message("Это не приглашение Spyder Root.")
+            }
+            self = try JSONDecoder().decode(Self.self, from: data)
+            guard valid else { throw RootFailure.message("Приглашение истекло. Открой новый QR-код.") }
+        }
+        func comparison(_ key: String) -> String {
+            let input = Data("SPYDER/ROOT/PAIR-COMPARE/V1\n\(server_id)\n\(invitation)\n\(key)".utf8)
+            return String(RootIdentity.hex(Data(SHA256.hash(data: input))).prefix(8)).uppercased()
+        }
+    }
+    private struct PairClaim: Decodable { let public_key: String? }
+    private func pairBody(_ ticket: PairInvitation, target: String? = nil) throws -> Data {
+        var fields = ["invitation": ticket.invitation]
+        fields["public_key"] = target
+        return try JSONEncoder().encode(fields)
+    }
+    func createPairInvitation() async throws -> PairInvitation {
+        guard connected, let api, let key, devices?.owner == publicKey else { throw RootFailure.message("Приглашение может создать только владелец.") }
+        let sessionEpoch = epoch
+        let invitation: PairInvitation = try await api.request(path: "/admin/pair/create", method: "POST", body: Data("{}".utf8), key: key, serverID: serverID)
+        guard epoch == sessionEpoch, invitation.valid, invitation.server_id == serverID else { throw RootFailure.message("Приглашение недействительно.") }
+        return invitation
+    }
+    func pairingClaim(_ ticket: PairInvitation) async throws -> String? {
+        guard ticket.valid, connected, let api, let key, devices?.owner == publicKey, ticket.server_id == serverID else { throw RootFailure.message("Приглашение недействительно.") }
+        let sessionEpoch = epoch
+        let result: PairClaim = try await api.request(path: "/admin/pair/status", method: "POST", body: pairBody(ticket), key: key, serverID: serverID)
+        guard epoch == sessionEpoch else { throw CancellationError() }
+        return result.public_key
+    }
+    func approvePairing(_ ticket: PairInvitation, target: String) async throws {
+        guard ticket.valid, connected, let api, devices?.owner == publicKey, ticket.server_id == serverID else { throw RootFailure.message("Приглашение недействительно.") }
+        let sessionEpoch = epoch
+        let owner = try RootIdentity.key(RootVault.read()) // fresh system user presence
+        guard epoch == sessionEpoch, ticket.valid, RootIdentity.publicKey(owner) == publicKey else { throw RootFailure.message("Не удалось подтвердить полномочия владельца.") }
+        let result: RootAck = try await api.request(path: "/admin/pair/approve", method: "POST", body: pairBody(ticket, target: target), key: owner, serverID: serverID)
+        guard epoch == sessionEpoch, result.status == "device_enrolled" else { throw RootFailure.message("Авторизация не подтверждена.") }
+        await loadDevices()
+    }
+    func claimPairing(_ ticket: PairInvitation) async throws -> String {
+        guard ticket.valid, let trusted, ticket.server_id == trusted.serverID else { throw RootFailure.message("QR не относится к доверенному серверу.") }
+        // The QR cannot set an origin. Use only the existing local/bundled setting.
+        let candidate = try RootAPI(origin: endpoint)
+        let sessionEpoch = epoch
+        let health = try await candidate.health()
+        try RootNetworkTrust.verifyServer(health.server_id, trusted: trusted)
+        guard sessionEpoch == epoch, !Task.isCancelled else { throw CancellationError() }
+        let device: Curve25519.Signing.PrivateKey
+        if let key { device = key }
+        else {
+            if !RootVault.exists { try RootVault.save(RootIdentity.generate()); hasIdentity = true }
+            device = try RootIdentity.key(RootVault.read())
+        }
+        guard sessionEpoch == epoch, ticket.valid, !Task.isCancelled else { throw CancellationError() }
+        let result: RootAck = try await candidate.request(path: "/pair/claim", method: "POST", body: pairBody(ticket), key: device, serverID: ticket.server_id)
+        guard sessionEpoch == epoch, result.status == "awaiting_approval" else { throw RootFailure.message("Сервер не принял запрос.") }
+        return ticket.comparison(RootIdentity.publicKey(device))
+    }
+    func finishPairing() async throws {
+        guard !busy, let trusted else { throw RootFailure.message("Нет доверенной конфигурации.") }
+        busy = true; defer { busy = false }
+        let sessionEpoch = epoch
+        let device = try key ?? RootIdentity.key(RootVault.read())
+        let candidate = try RootAPI(origin: endpoint)
+        let health = try await candidate.health()
+        try RootNetworkTrust.verifyServer(health.server_id, trusted: trusted)
+        guard epoch == sessionEpoch, !Task.isCancelled else { throw CancellationError() }
+        let snapshot: RootStatus = try await candidate.request(path: "/admin/status", key: device, serverID: health.server_id)
+        try RootNetworkTrust.verify(snapshot, serverID: health.server_id, trusted: trusted)
+        guard epoch == sessionEpoch, !Task.isCancelled else { throw CancellationError() }
+        epoch += 1; key = device; publicKey = RootIdentity.publicKey(device); hasIdentity = true
+        api = candidate; serverID = health.server_id; status = snapshot; lastRefresh = Date()
+        endpoint = candidate.origin.absoluteString; UserDefaults.standard.set(endpoint, forKey: "root.endpoint")
+        connected = true; unlocked = true; rootAuthority = .verified; error = nil
+    }
     func deviceEnrollmentProof(owner: String) throws -> String {
         guard unlocked, let key, let trusted, TrustedDevnet.isHex(owner, 64), owner != publicKey else {
             throw RootFailure.message("Нужен полный публичный ключ другого устройства-владельца.")
