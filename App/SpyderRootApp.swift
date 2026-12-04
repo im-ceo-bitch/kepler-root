@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 #if os(iOS)
 import VisionKit
 import AVFoundation
+import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 @main struct SpyderRootApp: App {
@@ -41,38 +44,61 @@ struct RootScene: View {
             }
             .alert("Spyder Root", isPresented: Binding(get: { root.error != nil }, set: { if !$0 { root.error = nil } })) {
                 Button("Понятно", role: .cancel) { root.error = nil }
-            } message: { Text(root.error ?? "") }
+            } message: { Text(RootPresentationError.summary(root.error ?? "")) }
     }
 }
 
-// Shared visual system for iPhone, iPad and macOS. Semantic colors follow appearance.
+// UI-only error translation. Unknown and security-specific errors retain their original reason.
+private enum RootPresentationError {
+    static func summary(_ message: String) -> String {
+        let text = message.lowercased()
+        if text.contains("unauthorized") || text.contains("http 401") {
+            return "Сервер не подтвердил доступ этого устройства. Проверьте подключение в разделе «Устройства и сеансы»."
+        }
+        if text.contains("tls") || text.contains("certificate") {
+            return "Не удалось установить защищённое соединение. Проверьте адрес сервера и подключение к интернету."
+        }
+        return message
+    }
+}
+
+// Shared presentation system. Native tab/sidebar/toolbar materials are left to SwiftUI.
 private enum RootDesign {
-    static let accent = Color(red: 215.0 / 255, green: 25.0 / 255, blue: 32.0 / 255)
-    static let radius: CGFloat = 20
+    static let accent = Color(red: 0.80, green: 0.075, blue: 0.12)
+    static let radius: CGFloat = 26
     static let spacing: CGFloat = 16
-    static let canvas = Color.primary.opacity(0.025)
-    static let line = Color.primary.opacity(0.09)
+    static let line = Color.primary.opacity(0.075)
+    static var canvas: Color {
+        #if os(iOS)
+        Color(uiColor: .systemGroupedBackground)
+        #else
+        Color(nsColor: .windowBackgroundColor)
+        #endif
+    }
+    static var surface: Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        Color(nsColor: .controlBackgroundColor)
+        #endif
+    }
 }
 
 private struct RootActionStyle: ButtonStyle {
     enum Kind: Equatable { case primary, secondary, destructive }
     var kind: Kind = .primary
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
             .multilineTextAlignment(.center)
-            #if os(macOS)
-            .frame(minHeight: 36)
-            #else
-            .frame(maxWidth: .infinity, minHeight: 46)
-            #endif
-            .padding(.horizontal, 12)
-            .foregroundStyle(kind == .primary ? Color.white : kind == .destructive ? Color.red : Color.primary)
-            .background(kind == .primary ? RootDesign.accent : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
-            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(kind == .primary ? Color.clear : RootDesign.line, lineWidth: 1) }
-            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.38)
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .foregroundStyle(kind == .primary ? (scheme == .dark ? Color.black : Color.white) : kind == .destructive ? Color.red : Color.primary)
+            .background(kind == .primary ? Color.primary : Color.primary.opacity(0.065), in: Capsule())
+            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.42)
+            .contentShape(Capsule())
     }
 }
 
@@ -84,19 +110,6 @@ private extension View {
     }
 }
 
-private struct RootPowerButtonStyle: ButtonStyle {
-    var primary: Bool
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.colorScheme) private var scheme
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.body.weight(.semibold))
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .foregroundStyle(primary ? (scheme == .dark ? Color.black : Color.white) : Color.primary)
-            .background(primary ? Color.primary : Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 13))
-            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.4)
-    }
-}
-
 private struct RootPanel<Content: View>: View {
     let title: String?
     let content: Content
@@ -104,14 +117,14 @@ private struct RootPanel<Content: View>: View {
         self.title = title; self.content = content()
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             if let title { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: RootDesign.radius))
-        .overlay { RoundedRectangle(cornerRadius: RootDesign.radius).strokeBorder(RootDesign.line, lineWidth: 1) }
+        .padding(20)
+        .background(RootDesign.surface, in: RoundedRectangle(cornerRadius: RootDesign.radius, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: RootDesign.radius, style: .continuous).strokeBorder(RootDesign.line, lineWidth: 0.5) }
     }
 }
 
@@ -121,7 +134,8 @@ private struct RootPage<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: RootDesign.spacing) { content }
-                .padding(20).frame(maxWidth: 1040, alignment: .leading).frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 16).padding(.vertical, 20)
+                .frame(maxWidth: 920, alignment: .leading).frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(RootDesign.canvas)
         #if os(iOS)
@@ -133,9 +147,73 @@ private struct RootPage<Content: View>: View {
 private struct RootFieldStyle: ViewModifier {
     func body(content: Content) -> some View {
         content.textFieldStyle(.plain)
-            .padding(10).frame(minHeight: 36)
-            .background(RootDesign.canvas, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(RootDesign.line, lineWidth: 1) }
+            .padding(14).frame(minHeight: 48)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+private struct RootBrandMark: View {
+    let size: CGFloat
+    var body: some View {
+        Image("RootBrandMark").resizable().aspectRatio(contentMode: .fit)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.25, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct RootPageHeading: View {
+    let title: String
+    let subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+            Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.bottom, 3)
+    }
+}
+
+private struct RootStatusPill: View {
+    let text: String
+    var color: Color = .secondary
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true)
+            Text(text).font(.caption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+        }.padding(.horizontal, 10).padding(.vertical, 7)
+            .foregroundStyle(.primary).background(color.opacity(0.09), in: Capsule())
+            .accessibilityElement(children: .combine)
+    }
+}
+
+private struct RootMenuRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    var chevron = true
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.title3.weight(.medium))
+                .frame(width: 42, height: 42).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 4)
+            if chevron { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
+        }.frame(minHeight: 48).contentShape(Rectangle())
+    }
+}
+
+private struct RootTechnicalText: View {
+    let label: String
+    let value: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -150,14 +228,10 @@ private struct RootWelcome: View {
     var body: some View {
         RootPage {
             VStack(spacing: 12) {
-                Image(systemName: "network")
-                    .font(.system(size: 35, weight: .medium))
-                    .frame(width: 72, height: 72)
-                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 22))
-                    .accessibilityHidden(true)
-                Text("Spyder Root").font(.system(.largeTitle, design: .rounded, weight: .bold))
+                RootBrandMark(size: 78)
+                Text("Spyder Root").font(.largeTitle.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
-                Text("Центр управления Spider Chain")
+                Text("Управление вашей сетью")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Label("Private Devnet", systemImage: "shield.lefthalf.filled")
                     .font(.caption.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 7)
@@ -165,7 +239,7 @@ private struct RootWelcome: View {
             }.frame(maxWidth: .infinity).padding(.vertical, 14)
             if root.hasIdentity {
                 RootPanel("Защищённый доступ") {
-                    Text("Подтверди доступ к сохранённому ключу на этом устройстве.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Подтвердите вход на этом устройстве.").font(.subheadline).foregroundStyle(.secondary)
                     Button { Task { await root.enter() } } label: {
                         if root.busy { ProgressView().tint(.secondary) }
                         else { Label("Открыть Root", systemImage: "lock.open") }
@@ -180,7 +254,7 @@ private struct RootWelcome: View {
                     Text(generated).font(.system(.body, design: .monospaced))
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RootDesign.canvas, in: RoundedRectangle(cornerRadius: 14)).privacySensitive()
-                    Text("Сохрани фразу офлайн. Она восстанавливает административный доступ (Root Authority). Ключ казначейства хранится отдельно. Сервер фразу не получает.")
+                    Text("Сохраните фразу офлайн. Она восстанавливает административный доступ. Финансовый ключ хранится отдельно. Сервер фразу не получает.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Я сохранил фразу", isOn: $backedUp)
                     Button("Сохранить ключ на устройстве") {
@@ -191,7 +265,7 @@ private struct RootWelcome: View {
                 }
             } else {
                 RootPanel("Войти в Root") {
-                    Text("Используй исходную сид-фразу своей сети.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Восстановите существующий административный доступ.").font(.subheadline).foregroundStyle(.secondary)
                     SecureField("Административная сид-фраза", text: $phrase)
                         .focused($phraseFocused).modifier(RootFieldStyle())
                         .accessibilityLabel("Административная сид-фраза")
@@ -211,7 +285,7 @@ private struct RootWelcome: View {
                     Button { phraseFocused = false; do { generated = try RootIdentity.generate(); backedUp = false } catch { root.error = error.localizedDescription } } label: {
                         Label("Создать новый ключ", systemImage: "plus")
                     }.buttonStyle(RootActionStyle(kind: .secondary)).disabled(root.busy)
-                    Text("Новый ключ получает права только после привязки на Mac. Для существующей сети используй прежнюю фразу.")
+                    Text("Новый ключ сам по себе не даёт доступа к существующей сети. Требуется подтверждение владельца.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -452,13 +526,15 @@ private struct RootDevicesSheet: View {
     var body: some View {
         NavigationStack {
             RootPage {
+                RootPageHeading(title: "Устройства", subtitle: "Административный доступ к Root")
                 RootPanel {
+                    RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Это устройство", subtitle: root.connected ? "Доступ подтверждён сервером" : "Доступ пока не подтверждён", chevron: false)
                     if root.devices?.owner == root.publicKey {
                         Button { showPairOwner = true } label: { Label("Подключить устройство", systemImage: "qrcode") }
-                            .buttonStyle(RootActionStyle()).disabled(root.busy)
+                            .rootPrimaryAction().disabled(root.busy)
                     } else if !root.connected {
                         Button { showPairJoin = true } label: { Label("Подключить по QR", systemImage: "qrcode.viewfinder") }
-                            .buttonStyle(RootActionStyle()).disabled(root.busy)
+                            .rootPrimaryAction().disabled(root.busy)
                     }
                 }
                 RootPanel {
@@ -486,7 +562,8 @@ private struct RootDevicesSheet: View {
                                 approvalProof = proof; approvalKey = proof.public_key; askApproval = true
                             }.disabled(root.busy)
                             ForEach(devices.devices) { device in
-                                Text(device.public_key).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                RootMenuRow(icon: "person.badge.key", title: "Подключённый ключ", subtitle: "Административный доступ", chevron: false)
+                                DisclosureGroup("Идентификатор") { RootTechnicalText(label: "Публичный ключ", value: device.public_key) }
                                 Button("Отозвать доступ", role: .destructive) {
                                     approvalProof = nil; approvalKey = device.public_key; askApproval = true
                                 }.disabled(root.busy)
@@ -536,7 +613,10 @@ private struct RootConsole: View {
     @State private var confirmSend = false
     @State private var showAccess = false
     @State private var connecting = false
-    @State private var showDetails = false
+    @State private var showDiagnostics = false
+    @State private var lastTechnicalError: String?
+    @State private var showFinancialSettings = false
+    @State private var showServerSettings = false
     @State private var reviewedRecipient = ""
     @State private var reviewedAmount = ""
     @State private var reviewedGenesis = ""
@@ -600,9 +680,6 @@ private struct RootConsole: View {
                 do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { break }
             }
         }
-        .confirmationDialog("Удалить ключ казначейства с устройства?", isPresented: $confirmRemoveTreasury, titleVisibility: .visible) {
-            Button("Удалить с устройства", role: .destructive) { root.removeTreasury() }
-        } message: { Text("Финансовые операции станут недоступны. Без резервной копии фразы восстановить ключ будет невозможно.") }
         .sheet(isPresented: $showRootDevices) { RootDevicesSheet().environmentObject(root) }
         .sheet(isPresented: $showTreasuryImport, onDismiss: { treasuryPhrase = "" }) { treasuryImportSheet }
         .confirmationDialog("Остановить все четыре валидатора?", isPresented: $confirmStop, titleVisibility: .visible) {
@@ -623,14 +700,19 @@ private struct RootConsole: View {
             }
         } message: { Text("\(reviewedAmount) SPD → \(reviewedRecipient)\nКомиссия: \(formatSPD(fee)) SPD. Только Devnet.") }
         .sheet(isPresented: $showAccess, onDismiss: { root.access = nil }) { accessSheet }
+        .onChange(of: root.error) { _, message in
+            if let message { lastTechnicalError = message }
+        }
+        .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
+        .sheet(isPresented: $showFinancialSettings) { financialSettingsSheet }
     }
     private func detail(_ item: RootSection) -> some View {
         VStack(spacing: 0) {
             if !root.connected && item != .overview && item != .connection {
                 Button { openConnection() } label: {
-                    Label(root.status == nil ? "Подключить сервер Root" : "Нет связи · данные не актуальны", systemImage: "wifi.exclamationmark")
+                    Label(root.status == nil ? "Подключить Root" : "Нет связи · данные не актуальны", systemImage: "wifi.slash")
                         .font(.footnote.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12).background(Color.orange.opacity(0.10))
+                        .padding(.horizontal, 16).padding(.vertical, 11).background(RootDesign.surface)
                 }.buttonStyle(.plain)
             }
             page(item)
@@ -674,66 +756,53 @@ private struct RootConsole: View {
     }
     private var healthExplanation: String {
         switch health {
-        case .disconnected: return "Подключи сервер или обнови данные."
-        case .unconfigured: return "На сервере нет доверенной Devnet. Создание новой сети из приложения отключено."
-        case .stopped: return "Genesis и казначейство сохранены. Запусти процессы, чтобы продолжить."
-        case .stopping: return "Шлюз закрывается для новых операций. Валидаторы завершат текущую работу и сохранят журналы."
-        case .degraded: return "Не все локальные процессы работают. Проверь валидаторы и RPC."
-        case .waiting: return "Ответ RPC не равен согласованию блоков. Выдача SPD заблокирована до сверки."
-        case .mismatch: return "Не отправляй SPD. Проверь genesis и состояние валидаторов."
-        case .ready: return "Четыре локальных RPC согласованы. Это частная тестовая сеть."
+        case .disconnected: return "Подключите Root, чтобы получить актуальные данные."
+        case .unconfigured: return "Доверенная Devnet не найдена. Создание новой сети отключено."
+        case .stopped: return "Валидаторы остановлены. Для продолжения запустите сеть."
+        case .stopping: return "Новые операции закрыты. Root ожидает безопасного завершения валидаторов."
+        case .degraded: return "Не все компоненты сети готовы. Проверьте раздел «Ноды»."
+        case .waiting: return "Валидаторы согласуют состояние. Переводы пока недоступны."
+        case .mismatch: return "Валидаторы не согласованы. Переводы заблокированы."
+        case .ready: return "Четыре локальных валидатора согласованы."
         }
     }
     private var overview: some View {
         RootPage {
-            HStack(alignment: .center) {
+            HStack(alignment: .center, spacing: 12) {
+                RootBrandMark(size: 50)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Spyder Root").font(.largeTitle.weight(.semibold))
-                    Text("Управление частной сетью").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Spyder Root").font(.title.weight(.bold)).accessibilityAddTraits(.isHeader)
+                    Text("Private Devnet").font(.subheadline).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Label("DEVNET", systemImage: "shield").font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 4).padding(.bottom, 4)
             networkPowerPanel
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], spacing: 12) {
-                metric("Согласованный блок", networkReady ? root.status?.consensus?.common_height.map { String($0) } ?? "—" : "—", "cube")
-                metric("Процессы", root.connected ? root.status.map { "\($0.validators.filter(\.running).count) / 4" } ?? "—" : "—", "server.rack")
-                metric("RPC-шлюз", root.connected ? root.status.map { $0.gateway_running ? "Запущен" : "Остановлен" } ?? "—" : "—", "network")
-                metric("Диск", root.connected ? root.status.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0.free_bytes), countStyle: .file) } ?? "—" : "—", "internaldrive")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {
+                metric("Валидаторы", root.connected ? "\(liveCount) / 4" : "—", "server.rack")
+                metric("Высота блока", networkReady ? root.status?.consensus?.common_height.map { String($0) } ?? "—" : "—", "cube")
+                metric("Финализация", health == .ready ? "Активна" : health == .stopped ? "Пауза" : "—", "checkmark.shield")
+                metric("Шлюз", root.connected ? (root.status?.gateway_running == true ? "В сети" : "Остановлен") : "—", "network")
             }
-            authorityPanel
-            if let notifications = root.status?.notifications {
-                RootPanel("Уведомления") {
-                    LabeledContent("APNs", value: notifications.configured ? "Конфигурация обнаружена" : "Не настроен")
-                    LabeledContent("Подписки", value: notifications.subscriptions.map { String($0) } ?? "—")
-                    LabeledContent("Очередь", value: notifications.queued.map { String($0) } ?? "—")
-                    LabeledContent("Принято APNs", value: String(notifications.accepted_this_run))
-                    if let error = notifications.last_error {
-                        Text(error).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
+            RootPanel {
+                Label("Казначейство", systemImage: "wallet.bifold").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Text(confirmedBalance).font(.largeTitle.weight(.bold)).monospacedDigit().minimumScaleFactor(0.65)
+                Text("Тестовые SPD · Devnet").font(.caption).foregroundStyle(.secondary)
+                if root.connected && root.status?.pending != nil {
+                    Label("Перевод ожидает подтверждения", systemImage: "clock").font(.footnote).foregroundStyle(.secondary)
                 }
+                Button { navigate(.treasury) } label: { Label("Казначейство", systemImage: "arrow.right") }.buttonStyle(RootActionStyle(kind: .secondary))
             }
-            if let resources = root.status?.resources, !resources.isEmpty {
-                RootPanel("Ресурсы узлов") {
-                    ForEach(resources) { sample in
-                        LabeledContent(sample.name, value: String(format: "%.1f%% CPU · %@", sample.cpu_pct, ByteCountFormatter.string(fromByteCount: Int64(clamping: sample.rss_bytes), countStyle: .memory)))
-                    }
-                    Text("Последнее измерение сервиса").font(.caption).foregroundStyle(.secondary)
-                }
+            RootPanel {
+                Button { showRootDevices = true } label: {
+                    RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Устройства и доступ", subtitle: root.connected ? "Управление полномочиями" : "Подключите Root для проверки")
+                }.buttonStyle(.plain).disabled(blocked)
             }
-            RootPanel("Тестовые SPD") {
-                Text(root.account.map { formatSPD($0.balances["SPD", default: 0]) + " SPD" } ?? "— SPD").font(.title.weight(.semibold)).monospacedDigit()
-                Text("Доступно в казначействе").font(.caption).foregroundStyle(.secondary)
-                LabeledContent("Начальная эмиссия", value: root.status?.manifest.map { $0.supply_spd + " SPD" } ?? "—")
-                if let pending = root.status?.pending {
-                    Label("Перевод ожидает подтверждения", systemImage: "clock").font(.subheadline)
-                    Text(String(pending.id.prefix(16)) + "…").font(.caption.monospaced()).foregroundStyle(.secondary)
-                }
-                Button("Открыть казначейство") { navigate(.treasury) }.buttonStyle(.borderless)
-            }
-            if let notice = root.notice { RootPanel("Последнее действие") { Text(notice).font(.subheadline) } }
+            if let notice = root.notice, root.connected { RootPanel("Последнее действие") { Text(notice).font(.subheadline) } }
         }
+    }
+    private var confirmedBalance: String {
+        guard root.connected, let account = root.account else { return "— SPD" }
+        return formatSPD(account.balances["SPD", default: 0]) + " SPD"
     }
     // Same controls on Overview and Network; UI derives from signed server status,
     // never from an optimistic local switch or a mere process count.
@@ -744,112 +813,82 @@ private struct RootConsole: View {
     private var powerColor: Color { health == .ready ? Color(red: 0.133, green: 0.773, blue: 0.369) : healthColor }
     private var powerLabel: String {
         switch health {
-        case .ready: return "Online"
-        case .stopped: return "Offline"
-        case .stopping: return "Stopping"
-        case .waiting: return "Recovering"
-        case .disconnected: return "Unknown"
-        case .unconfigured: return "Not configured"
-        default: return "Attention"
+        case .ready: return "Работает"
+        case .stopped: return "Остановлена"
+        case .stopping: return "Останавливается"
+        case .waiting: return "Синхронизация"
+        case .disconnected: return "Нет связи"
+        case .unconfigured: return "Не настроена"
+        case .degraded: return root.status?.desired_running == true ? "Частично доступна" : "Неполная остановка"
+        case .mismatch: return "Расхождение"
         }
     }
     private var networkPowerPanel: some View {
         RootPanel {
-            HStack {
-                Label("Private Devnet", systemImage: "network").font(.headline)
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle().fill(powerColor).frame(width: 7, height: 7)
-                    Text(powerLabel).font(.caption.weight(.semibold))
-                }.padding(.horizontal, 10).padding(.vertical, 6)
-                    .foregroundStyle(powerColor).background(powerColor.opacity(0.10), in: Capsule())
+            HStack(alignment: .top) {
+                Label("Private Devnet", systemImage: "network").font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                RootStatusPill(text: powerLabel, color: powerColor)
             }
-            VStack(spacing: 14) {
+            VStack(spacing: 12) {
                 ZStack {
-                    Circle().fill(powerColor.opacity(0.08)).frame(width: 112, height: 112)
-                    Circle().fill(powerColor.opacity(0.12)).frame(width: 89, height: 89)
-                    Image(systemName: "power").font(.system(size: 43, weight: .medium)).foregroundStyle(powerColor)
+                    Circle().fill(powerColor.opacity(0.09)).frame(width: 88, height: 88)
+                    Image(systemName: "power").font(.system(size: 36, weight: .medium)).foregroundStyle(powerColor)
                     if health == .stopping || health == .waiting || root.busy {
-                        ProgressView().controlSize(.small).offset(x: 42, y: 42)
+                        ProgressView().controlSize(.small).offset(x: 32, y: 32)
                     }
                 }.accessibilityHidden(true)
-                Text(health == .ready ? "Сеть запущена" : health.title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-                Text(health == .stopped ? "Режим экономии ресурсов" : healthExplanation)
-                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Text(health == .ready ? "Сеть работает" : health.title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
+                Text(health == .stopped ? "Сохранённое состояние · ручной запуск" : healthExplanation)
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 if health == .stopping {
                     if let elapsed = root.status?.stop_seconds {
-                        Text("Ожидание: \(elapsed) сек. Принудительного завершения нет.").font(.caption).foregroundStyle(.secondary)
+                        Text("Ожидание: \(elapsed) сек. Без принудительной остановки.").font(.caption).foregroundStyle(.secondary)
                     }
                     if root.status?.restart_pending == true { Text("Затем сеть запустится снова").font(.caption) }
                 } else if health == .disconnected {
-                    Button("Подключение") { navigate(.connection) }.buttonStyle(RootActionStyle(kind: .secondary))
+                    Button("Подключиться к Root") { navigate(.connection) }.buttonStyle(RootActionStyle())
                 } else if health == .unconfigured {
-                    Button("Настроить Devnet") { navigate(.network) }.buttonStyle(RootActionStyle())
+                    Button("Проверить сеть") { navigate(.network) }.buttonStyle(RootActionStyle(kind: .secondary))
                 } else {
                     Button {
                         if anyRunning { confirmStop = true }
                         else { Task { await root.command("/admin/network/start") } }
                     } label: {
                         Label(anyRunning ? "Остановить сеть" : "Запустить сеть", systemImage: anyRunning ? "stop.fill" : "play.fill")
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(RootPowerButtonStyle(primary: !anyRunning)).disabled(powerBlocked)
+                    }.buttonStyle(RootActionStyle(kind: anyRunning ? .destructive : .primary)).disabled(powerBlocked)
                     if anyRunning {
-                        HStack {
-                            Button("Перезапустить") { confirmRestart = true }.disabled(powerBlocked)
-                            Spacer()
-                            if health == .ready { Button("Выдать SPD") { navigate(.treasury) } }
-                            else { Button("Проверить валидаторы") { navigate(.validators) } }
-                        }.buttonStyle(.borderless)
+                        Button("Перезапустить сеть") { confirmRestart = true }
+                            .buttonStyle(RootActionStyle(kind: .secondary)).disabled(powerBlocked)
                     }
                 }
-            }.frame(maxWidth: .infinity).padding(20)
-                .background(RootDesign.canvas, in: RoundedRectangle(cornerRadius: 22))
-            HStack(spacing: 12) {
-                powerMetric("Валидаторы", root.connected ? "\(liveCount) / 4" : "—", "server.rack")
-                powerMetric("Финализация", health == .ready ? "Активна" : health == .stopped || health == .stopping ? "Приостановлена" : "Не подтверждена", "checkmark.shield")
-            }
-            ForEach(0..<4) { index in
-                let node = root.status?.validators.first { $0.id == index }
-                let rpc = root.status?.consensus?.nodes.first { $0.id == index }
-                HStack(spacing: 10) {
-                    Image(systemName: "server.rack").foregroundStyle(.secondary)
-                    Text("Валидатор \(index + 1)")
-                    Spacer()
-                    let running = root.connected && node?.running == true
-                    Circle().fill(running ? (rpc?.state == "responding" ? Color.green : Color.orange) : Color.secondary).frame(width: 7, height: 7)
-                    Text(!root.connected || node == nil ? "—" : running ? (rpc?.state == "responding" ? "RPC доступен" : "Процесс активен") : "Остановлен")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if index < 3 { Divider() }
-            }
-            Divider()
-            Toggle(isOn: Binding(get: { root.status?.auto_start == true }, set: { value in
-                Task { await root.command("/admin/network/autostart", payload: ["enabled": value]) }
-            })) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Автозапуск сети").font(.subheadline.weight(.semibold))
-                    Text("При входе в macOS · Stop выключает автозапуск").font(.caption).foregroundStyle(.secondary)
-                }
-            }.toggleStyle(.switch).disabled(powerBlocked || root.status?.configured != true)
+            }.frame(maxWidth: .infinity).padding(.vertical, 10)
             if root.connected && !lifecycleSupported {
-                Label("Обнови службу Root на Mac для безопасного запуска и остановки.", systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.orange)
+                Label("Для управления необходимо обновить службу Root.", systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
             }
-            if let error = root.status?.lifecycle_error, root.connected {
-                Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+            if root.status?.lifecycle_error != nil, root.connected {
+                Button { showDiagnostics = true } label: {
+                    Label("Сбой управления сетью · подробнее", systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
+                }.buttonStyle(.plain)
             }
             if let date = root.lastRefresh {
-                Text("Последний ответ: " + date.formatted(date: .omitted, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                Divider()
+                Label((root.connected ? "Обновлено: " : "Последний ответ: ") + date.formatted(date: .omitted, time: .standard), systemImage: "clock")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
-    private func powerMetric(_ label: String, _ value: String, _ icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label(label, systemImage: icon).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.system(.headline, design: .rounded)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
-            .background(RootDesign.canvas, in: RoundedRectangle(cornerRadius: 14))
+    private var lifecycleSettings: some View {
+        RootPanel("Управление запуском") {
+            Toggle(isOn: Binding(get: { root.status?.auto_start == true }, set: { value in
+                Task { await root.command("/admin/network/autostart", payload: ["enabled": value]) }
+            })) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Автозапуск сети").font(.subheadline.weight(.semibold))
+                    Text("При входе в macOS. Остановка отключает автозапуск.").font(.caption).foregroundStyle(.secondary)
+                }
+            }.toggleStyle(.switch).disabled(powerBlocked || root.status?.configured != true)
+        }
     }
     private func metric(_ label: String, _ value: String, _ icon: String) -> some View {
         RootPanel {
@@ -859,69 +898,85 @@ private struct RootConsole: View {
     }
     private var network: some View {
         RootPage {
-            if let manifest = root.status?.manifest {
-                RootPanel("Spider Devnet") {
-                    LabeledContent("Chain ID", value: manifest.chain_id)
-                    LabeledContent("Начальная эмиссия", value: manifest.supply_spd + " SPD")
-                    DisclosureGroup("Технические параметры", isExpanded: $showDetails) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Genesis hash").font(.caption).foregroundStyle(.secondary)
-                            Text(manifest.genesis_hash).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        }.padding(.top, 8)
-                    }
+            RootPageHeading(title: "Сеть", subtitle: "Состояние блокчейна и финализация")
+            networkPowerPanel
+            if root.connected, let manifest = root.status?.manifest {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {
+                    metric("Согласованный блок", networkReady ? root.status?.consensus?.common_height.map { String($0) } ?? "—" : "—", "cube")
+                    metric("Валидаторы", "\(liveCount) / 4", "server.rack")
                 }
-                networkPowerPanel
-                RootPanel { Text("Дополнительная эмиссия и изменение состава валидаторов текущим протоколом не поддерживаются.").foregroundStyle(.secondary) }
-            } else {
-                ContentUnavailableView("Состояние сети неизвестно", systemImage: "network.slash", description: Text("Подключи Root, чтобы проверить существующую сеть. Новая сеть не будет создана без проверки."))
+                RootPanel("Финализация") {
+                    Label(health.title, systemImage: "checkmark.shield").foregroundStyle(healthColor)
+                    Text(healthExplanation).font(.subheadline).foregroundStyle(.secondary)
+                    LabeledContent("Начальная эмиссия", value: manifest.supply_spd + " SPD")
+                }
+                lifecycleSettings
+                RootPanel {
+                    Button { showDiagnostics = true } label: { RootMenuRow(icon: "stethoscope", title: "Диагностика сети", subtitle: "Проверка доверенных параметров") }.buttonStyle(.plain)
+                }
             }
         }
     }
     private var authorityPanel: some View {
-        RootPanel("Полномочия") {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Root Authority · администрирование", systemImage: "person.badge.key").font(.subheadline.weight(.semibold))
-                LabeledContent("Ключ администратора", value: root.publicKey.isEmpty ? "—" : String(root.publicKey.prefix(4)) + "…" + String(root.publicKey.suffix(4)))
-                Button("Устройства Root") { showRootDevices = true }.disabled(blocked)
-                Label(root.rootAuthority.title, systemImage: root.rootAuthority == .verified ? "checkmark.seal.fill" : "questionmark.circle")
-                    .font(.caption).foregroundStyle(root.rootAuthority == .verified ? Color.green : Color.secondary)
+        RootPanel("Финансовый доступ") {
+            RootMenuRow(icon: treasuryIcon, title: root.treasuryAuthority.isVerified && root.connected ? "Доступ подтверждён" : "Защита казначейства", subtitle: financialSubtitle, chevron: false)
+            if case .mismatch(let reason) = root.treasuryAuthority { Text(reason).font(.footnote).foregroundStyle(.red) }
+            switch root.treasuryAuthority {
+            case .notConnected, .mismatch:
+                Button("Подключить финансовый ключ") { showTreasuryImport = true }
+                    .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked || root.trusted == nil || TreasuryVault.exists)
+            case .connected:
+                Button("Подтвердить доступ") { Task { await root.verifyTreasury() } }
+                    .buttonStyle(RootActionStyle()).disabled(blocked || !root.connected)
+            case .verified:
+                if !root.connected { Text("Для подтверждения нужна связь с Root.").font(.footnote).foregroundStyle(.secondary) }
             }
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Treasury Authority · финансы", systemImage: "banknote").font(.subheadline.weight(.semibold))
-                Text(root.treasuryAddress.isEmpty ? "—" : root.treasuryAddress).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                Label(root.treasuryAuthority.title, systemImage: treasuryIcon).font(.caption).foregroundStyle(treasuryColor)
-                if case .mismatch(let reason) = root.treasuryAuthority { Text(reason).font(.caption).foregroundStyle(.red) }
-                switch root.treasuryAuthority {
-                case .notConnected, .mismatch:
-                    Button("Подключить ключ казначейства") { showTreasuryImport = true }
-                        .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked || root.trusted == nil || TreasuryVault.exists)
-                case .connected:
-                    Button("Проверить на сервере") { Task { await root.verifyTreasury() } }
-                        .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked || !root.connected)
-                case .verified:
-                    EmptyView()
-                }
-                #if os(macOS)
-                if root.canCopyLegacyTreasury {
-                    Button("Проверить и скопировать исходный ключ Mac") { confirmCopyLegacyTreasury = true }
-                        .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked)
-                        .confirmationDialog("Проверить и скопировать ключ казны?", isPresented: $confirmCopyLegacyTreasury, titleVisibility: .visible) {
-                            Button("Подтвердить копирование") { root.copyLegacyTreasury() }
-                            Button("Отмена", role: .cancel) { }
-                        } message: {
-                            Text("macOS запросит подтверждение. Копия создаётся только при совпадении ключа Mac и доверенного адреса казны. Исходная запись останется без изменений.")
-                        }
-                }
-                #endif
-                if TreasuryVault.exists {
-                    Button("Удалить ключ казначейства с устройства", role: .destructive) { confirmRemoveTreasury = true }
-                        .buttonStyle(.borderless).font(.caption).disabled(blocked)
-                }
-                Text("Административный ключ не может переводить средства. Перевод подписывается только ключом казначейства, который хранится на этом устройстве и никогда не отправляется на сервер.")
-                    .font(.footnote).foregroundStyle(.secondary)
+            #if os(macOS)
+            if root.canCopyLegacyTreasury {
+                Button("Восстановить финансовый доступ на Mac") { confirmCopyLegacyTreasury = true }
+                    .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked)
+                    .confirmationDialog("Проверить и скопировать ключ казны?", isPresented: $confirmCopyLegacyTreasury, titleVisibility: .visible) {
+                        Button("Подтвердить копирование") { root.copyLegacyTreasury() }
+                        Button("Отмена", role: .cancel) { }
+                    } message: {
+                        Text("macOS запросит подтверждение. Копия создаётся только при совпадении ключа Mac и доверенного адреса казны. Исходная запись останется без изменений.")
+                    }
             }
+            #endif
+            Text("Управление сетью не даёт права на переводы. Финансовый ключ хранится только на устройстве.").font(.footnote).foregroundStyle(.secondary)
         }
+    }
+    private var financialSubtitle: String {
+        switch root.treasuryAuthority {
+        case .notConnected: return "Переводы на этом устройстве недоступны"
+        case .connected: return "Ключ сохранён · подтвердите перед переводом"
+        case .verified: return root.connected ? "Переводы требуют подтверждения владельца" : "Нет связи с Root"
+        case .mismatch: return "Ключ не соответствует казначейству"
+        }
+    }
+    private var financialSettingsSheet: some View {
+        NavigationStack {
+            RootPage {
+                RootPageHeading(title: "Безопасность", subtitle: "Финансовый доступ на этом устройстве")
+                RootPanel {
+                    RootTechnicalText(label: "Доверенный адрес казначейства", value: root.treasuryAddress)
+                    Text(financialSubtitle).font(.subheadline).foregroundStyle(.secondary)
+                    if TreasuryVault.exists {
+                        Button("Удалить локальный финансовый ключ", role: .destructive) {
+                            confirmRemoveTreasury = true
+                        }.buttonStyle(RootActionStyle(kind: .destructive)).disabled(blocked)
+                    }
+                }
+            }.navigationTitle("Финансовый доступ")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showFinancialSettings = false } } }
+                .confirmationDialog("Удалить ключ казначейства с устройства?", isPresented: $confirmRemoveTreasury, titleVisibility: .visible) {
+                    Button("Удалить с устройства", role: .destructive) { root.removeTreasury() }
+                    Button("Отмена", role: .cancel) { }
+                } message: { Text("Финансовые операции станут недоступны. Без резервной копии фразы восстановить ключ будет невозможно.") }
+        }
+        #if os(macOS)
+        .frame(minWidth: 460, minHeight: 360)
+        #endif
     }
     private var treasuryIcon: String {
         switch root.treasuryAuthority {
@@ -929,14 +984,6 @@ private struct RootConsole: View {
         case .connected: return "key"
         case .mismatch: return "xmark.octagon.fill"
         case .notConnected: return "lock.slash"
-        }
-    }
-    private var treasuryColor: Color {
-        switch root.treasuryAuthority {
-        case .verified: return .green
-        case .connected: return .orange
-        case .mismatch: return .red
-        case .notConnected: return .secondary
         }
     }
     private var treasuryImportSheet: some View {
@@ -958,25 +1005,23 @@ private struct RootConsole: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Treasury Authority")
+            .navigationTitle("Финансовый доступ")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { treasuryPhrase = ""; showTreasuryImport = false } } }
         }.frame(minWidth: 320, minHeight: 380)
     }
     private var treasury: some View {
         RootPage {
-            authorityPanel
-            RootPanel("Доступно для выдачи") {
-                Text(root.account.map { formatSPD($0.balances["SPD",default:0]) + " SPD" } ?? "— SPD")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
-                Text(root.status?.manifest?.treasury ?? root.treasuryAddress)
-                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            RootPageHeading(title: "Казначейство", subtitle: "Баланс и операции с тестовыми SPD")
+            RootPanel("Доступный баланс") {
+                Text(confirmedBalance).font(.largeTitle.weight(.bold)).monospacedDigit().minimumScaleFactor(0.65)
                 if let notice = root.balanceNotice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                LabeledContent("Начальная эмиссия", value: root.status?.manifest.map { $0.supply_spd + " SPD" } ?? "—")
+                LabeledContent("Начальная эмиссия", value: root.connected ? root.status?.manifest.map { $0.supply_spd + " SPD" } ?? "—" : "—")
                 Text("Только тестовые монеты. Выдача не увеличивает эмиссию.").font(.footnote).foregroundStyle(.secondary)
             }
+            authorityPanel
             if let pending = root.status?.pending {
                 RootPanel("Ожидает финализации") {
-                    Text(pending.id).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    DisclosureGroup("Детали транзакции") { RootTechnicalText(label: "ID", value: pending.id).padding(.top, 8) }
                     Text("Следующая отправка станет доступна после подтверждения или безопасного истечения срока.").foregroundStyle(.secondary)
                     Button("Повторить доставку той же транзакции") { Task { await root.command("/admin/treasury/retry") } }.buttonStyle(RootActionStyle(kind: .secondary))
                         .disabled(blocked || !networkReady || !root.treasuryAuthority.isVerified)
@@ -999,7 +1044,7 @@ private struct RootConsole: View {
                     }
                     if let formError { Label(formError, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.red) }
                     if !root.treasuryAuthority.isVerified {
-                        Label("Финансовые операции заблокированы: Treasury Authority не подтверждена.", systemImage: "lock.fill").font(.footnote).foregroundStyle(.orange)
+                        Label("Подтвердите финансовый доступ для перевода.", systemImage: "lock.fill").font(.footnote).foregroundStyle(.secondary)
                     } else if !canDistribute { Text(health == .ready ? (root.balanceNotice ?? "Дождись завершения обновления.") : healthExplanation).font(.footnote).foregroundStyle(.secondary) }
                     Button("Проверить выдачу") {
                         reviewedRecipient = cleanRecipient; reviewedAmount = amount
@@ -1008,50 +1053,50 @@ private struct RootConsole: View {
                     }.buttonStyle(RootActionStyle()).disabled(!canDistribute || formError != nil || recipient.isEmpty || amount.isEmpty)
                 }
             }
+            RootPanel {
+                Button { showFinancialSettings = true } label: { RootMenuRow(icon: "lock.shield", title: "Финансовая безопасность", subtitle: "Локальный ключ и настройки") }.buttonStyle(.plain)
+            }
         }
     }
     private var validators: some View {
         RootPage {
-            RootPanel("Согласование блоков") {
-                Label(health.title, systemImage: "checkmark.shield").foregroundStyle(healthColor)
+            RootPageHeading(title: "Ноды", subtitle: "Четыре валидатора Spyder Devnet")
+            RootPanel("Консенсус") {
+                RootStatusPill(text: health.title, color: healthColor)
                 Text(healthExplanation).font(.subheadline).foregroundStyle(.secondary)
                 LabeledContent("Общий блок", value: root.connected ? root.status?.consensus?.common_height.map { String($0) } ?? "—" : "—")
-                if root.connected, let hash = root.status?.consensus?.block_hash, networkReady {
-                    Text(hash).font(.caption.monospaced()).textSelection(.enabled)
-                }
             }
-            RootPanel("Локальные процессы") {
-                if root.status?.validators.isEmpty != false {
-                    Text("Нет данных о валидаторах").font(.subheadline).foregroundStyle(.secondary)
-                }
-                ForEach(root.status?.validators ?? []) { validator in
-                    HStack {
-                        Image(systemName: "server.rack")
-                        VStack(alignment: .leading) {
-                            Text("Валидатор \(validator.id + 1)").font(.headline)
-                            if let node = root.status?.consensus?.nodes.first(where: { $0.id == validator.id }) {
-                                Text("RPC: \(node.state == "responding" ? "отвечает" : node.state == "mismatch" ? "расхождение" : "недоступен") · блок \(node.height.map { String($0) } ?? "—")").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if root.connected, let node = root.status?.consensus?.nodes.first(where: { $0.id == validator.id }) {
-                                if let rpc = node.status_rpc { Text("Status: \(rpc.label)").font(.caption).foregroundStyle(.secondary) }
-                                if let rpc = node.block_rpc { Text("Block: \(rpc.label)").font(.caption).foregroundStyle(.secondary) }
-                            }
-                            if root.connected, let code = validator.exit_code { Text("Код завершения: \(code)").font(.caption).foregroundStyle(.secondary) }
-                            if let keys = root.status?.manifest?.validator_keys, keys.indices.contains(validator.id) {
-                                Text(String(keys[validator.id].prefix(16)) + "…").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
+                ForEach(0..<4) { index in
+                    let validator = root.status?.validators.first { $0.id == index }
+                    let node = root.status?.consensus?.nodes.first { $0.id == index }
+                    RootPanel {
+                        HStack {
+                            Image(systemName: "server.rack").font(.title2).foregroundStyle(.secondary)
+                            Text("Валидатор \(index + 1)").font(.headline)
+                            Spacer(minLength: 0)
                         }
-                        Spacer()
-                        Label(!root.connected ? "Не актуально" : validator.running ? "Запущен" : "Остановлен", systemImage: !root.connected ? "clock" : validator.running ? "checkmark.circle" : "pause.circle")
-                            .font(.caption)
-                    }.padding(.vertical, 5)
+                        RootStatusPill(text: !root.connected || validator == nil ? "Нет данных" : validator?.running == true ? "Запущен" : "Остановлен", color: root.connected && validator?.running == true ? .green : .secondary)
+                        LabeledContent("Высота", value: root.connected ? node?.height.map { String($0) } ?? "—" : "—")
+                        LabeledContent("RPC", value: !root.connected || node == nil ? "—" : node?.state == "responding" ? "Доступен" : node?.state == "mismatch" ? "Расхождение" : "Недоступен")
+                        if root.connected, let pid = validator?.pid, let sample = root.status?.resources?.first(where: { $0.pid == pid }) {
+                            Divider()
+                            LabeledContent("CPU", value: String(format: "%.1f%%", sample.cpu_pct))
+                            LabeledContent("RAM", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: sample.rss_bytes), countStyle: .memory))
+                        }
+                    }
                 }
             }
-            RootPanel { Text("Все четыре процесса работают на одном Mac. Для независимой сети потребуется разнести валидаторы по отдельным серверам.").foregroundStyle(.secondary) }
+            RootPanel {
+                Label("Локальная инфраструктура", systemImage: "desktopcomputer").font(.headline)
+                Text("Валидаторы работают на одном Mac. Это частная тестовая сеть.").font(.subheadline).foregroundStyle(.secondary)
+                Button { showDiagnostics = true } label: { RootMenuRow(icon: "stethoscope", title: "Расширенная диагностика", subtitle: "RPC и показатели процессов") }.buttonStyle(.plain)
+            }
         }
     }
     private var audit: some View {
         RootPage {
+            RootPageHeading(title: "Журнал", subtitle: "Административные и финансовые операции")
             if root.audit.isEmpty {
                 ContentUnavailableView("Нет доступных событий", systemImage: "list.bullet.rectangle", description: Text("Обнови данные, чтобы получить журнал операций."))
             } else {
@@ -1062,8 +1107,11 @@ private struct RootConsole: View {
                                 .foregroundStyle(entry.result == "finalized" ? Color.green : Color.secondary)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(auditTitle(entry)).font(.subheadline.weight(.medium))
-                                Text(entry.action).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                                Text(entry.result).font(.caption).foregroundStyle(.secondary)
+                                Text(auditResult(entry.result)).font(.caption).foregroundStyle(.secondary)
+                                DisclosureGroup("Детали") {
+                                    RootTechnicalText(label: "Операция", value: entry.action)
+                                    RootTechnicalText(label: "Ответ", value: entry.result)
+                                }.font(.caption)
                             }
                             Spacer(minLength: 4)
                             Text(Date(timeIntervalSince1970: TimeInterval(entry.at)), format: .dateTime).font(.caption).foregroundStyle(.secondary)
@@ -1093,69 +1141,140 @@ private struct RootConsole: View {
         default: return "Административное действие"
         }
     }
+    private func auditResult(_ result: String) -> String {
+        switch result {
+        case "finalized": return "Подтверждено"
+        case "expired": return "Срок истёк"
+        case "ok", "success": return "Выполнено"
+        default: return "Событие зарегистрировано"
+        }
+    }
     private var connection: some View {
         RootPage {
-            RootPanel("Управление") {
-                Button { showRootDevices = true } label: { Label("Устройства", systemImage: "laptopcomputer.and.iphone") }
-                    .buttonStyle(RootActionStyle(kind: .secondary)).disabled(blocked)
-                #if os(iOS)
-                NavigationLink { audit.navigationTitle("Журнал операций") } label: {
-                    Label("Журнал операций", systemImage: "list.bullet.rectangle")
-                }
-                #else
-                Button { navigate(.audit) } label: { Label("Журнал операций", systemImage: "list.bullet.rectangle") }
-                    .buttonStyle(RootActionStyle(kind: .secondary))
-                #endif
-            }
-            RootPanel("Сервер управления") {
-                TextField("https://root.example.com", text: $root.endpoint).modifier(RootFieldStyle()).disabled(connecting)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    #endif
-                Button {
-                    connecting = true
-                    Task { defer { connecting = false }; await root.connect(); await root.refresh() }
-                } label: {
-                    if connecting { ProgressView().tint(.secondary) }
-                    else { Label("Подключиться", systemImage: "link") }
-                }.buttonStyle(RootActionStyle()).disabled(blocked || root.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Label(root.connected ? "Сервер подключён" : "Нет активного подключения", systemImage: root.connected ? "checkmark.circle.fill" : "wifi.exclamationmark")
-                    .font(.subheadline).foregroundStyle(root.connected ? Color.green : Color.secondary)
-            }
+            RootPageHeading(title: "Настройки", subtitle: "Устройства, подключение и безопасность")
             RootPanel {
-                DisclosureGroup("Расширенная диагностика") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        LabeledContent("Ключ устройства", value: root.publicKey.isEmpty ? "—" : root.publicKey)
-                        if let commit = Bundle.main.object(forInfoDictionaryKey: "SpyderGitCommit") as? String {
-                            LabeledContent("Git commit", value: commit)
-                        }
-                        if let genesis = root.status?.manifest?.genesis_hash {
-                            LabeledContent("Genesis", value: genesis)
-                        }
-                    }.font(.caption.monospaced()).textSelection(.enabled)
+                RootMenuRow(icon: "lock.shield", title: root.connected ? "Root подключён" : "Подключение к Root", subtitle: root.connected ? "Административный доступ подтверждён" : "Подключитесь к существующей сети", chevron: false)
+                if !root.connected || showServerSettings {
+                    TextField("Адрес сервера", text: $root.endpoint).modifier(RootFieldStyle()).disabled(connecting)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        #endif
+                    Button {
+                        connecting = true
+                        Task { defer { connecting = false }; await root.connect(); await root.refresh() }
+                    } label: {
+                        if connecting { ProgressView().tint(.secondary) }
+                        else { Label("Подключиться", systemImage: "link") }
+                    }.buttonStyle(RootActionStyle()).disabled(blocked || root.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else {
+                    Button("Настройки подключения") { showServerSettings = true }.buttonStyle(RootActionStyle(kind: .secondary))
                 }
             }
-            RootPanel("Подключение Spyder Wallet") {
-                Button("Показать настройки доступа Devnet") {
-                    Task { await root.revealWalletAccess(); if root.access != nil { showAccess = true } }
-                }.buttonStyle(RootActionStyle(kind: .secondary)).disabled(!root.connected || blocked || root.status?.manifest == nil)
-                Text("Для Wallet используется отдельный HTTPS-адрес шлюза. Доступ к нему не предоставляет права администратора.").font(.footnote).foregroundStyle(.secondary)
+            RootPanel("Доступ") {
+                Button { showRootDevices = true } label: { RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Устройства и сеансы", subtitle: "Управление авторизацией") }.buttonStyle(.plain).disabled(blocked)
+                Divider()
+                Button { navigate(.treasury) } label: { RootMenuRow(icon: "lock.shield", title: "Финансовая безопасность", subtitle: "Отдельные права на переводы") }.buttonStyle(.plain)
+                Divider()
+                Button { Task { await root.revealWalletAccess(); if root.access != nil { showAccess = true } } } label: { RootMenuRow(icon: "wallet.bifold", title: "Spyder Wallet", subtitle: "Доступ к тестовой сети") }.buttonStyle(.plain).disabled(!root.connected || blocked || root.status?.manifest == nil)
             }
-            RootPanel("Первый запуск на Mac") {
-                Text("Установи службу скриптом Node/install-mac.sh из репозитория. На Mac можно подключиться к http://127.0.0.1:29100. Для iPhone настрой постоянный Cloudflare Tunnel к этому адресу.")
-                    .font(.footnote).foregroundStyle(.secondary)
+            RootPanel("Система") {
+                #if os(iOS)
+                NavigationLink { audit.navigationTitle("Журнал") } label: { RootMenuRow(icon: "list.bullet.rectangle", title: "Журнал операций", subtitle: "История действий") }.buttonStyle(.plain)
+                Divider()
+                #endif
+                Button { showDiagnostics = true } label: { RootMenuRow(icon: "stethoscope", title: "Диагностика и версия", subtitle: "Технические сведения") }.buttonStyle(.plain)
+                Divider()
+                Button { root.lock() } label: { RootMenuRow(icon: "lock", title: "Заблокировать приложение", subtitle: "Завершить локальный доступ") }.buttonStyle(.plain)
             }
         }
+    }
+    private var diagnosticsSheet: some View {
+        NavigationStack {
+            RootPage {
+                RootPageHeading(title: "Диагностика", subtitle: "Сведения для технической поддержки")
+                RootPanel("Приложение") {
+                    LabeledContent("Версия", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+                    LabeledContent("Сборка", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")
+                    if let commit = Bundle.main.object(forInfoDictionaryKey: "SpyderGitCommit") as? String { RootTechnicalText(label: "Git commit", value: commit) }
+                }
+                RootPanel("Идентичность") {
+                    RootTechnicalText(label: "Ключ администратора", value: root.publicKey)
+                    ShareLink(item: root.publicKey) { Label("Передать публичный ключ", systemImage: "square.and.arrow.up") }
+                    LabeledContent("Административный доступ", value: root.rootAuthority.title)
+                    RootTechnicalText(label: "Адрес казначейства", value: root.treasuryAddress)
+                    LabeledContent("Финансовый доступ", value: root.treasuryAuthority.title)
+                }
+                if let error = lastTechnicalError {
+                    RootPanel("Последняя ошибка") { RootTechnicalText(label: "Ответ", value: error) }
+                }
+                RootPanel("Сеть") {
+                    RootTechnicalText(label: "Сервер", value: root.endpoint)
+                    if !root.connected, let notice = root.notice { RootTechnicalText(label: "Последний ответ", value: notice) }
+                    if let manifest = root.status?.manifest {
+                        RootTechnicalText(label: "Genesis hash", value: manifest.genesis_hash)
+                        RootTechnicalText(label: "Chain ID", value: manifest.chain_id)
+                    }
+                    if let snapshot = root.status {
+                        RootTechnicalText(label: "Server ID", value: snapshot.server_id)
+                        if let error = snapshot.lifecycle_error { RootTechnicalText(label: "Ошибка управления сетью", value: error) }
+                    }
+                    if let hash = root.status?.consensus?.block_hash { RootTechnicalText(label: "Хэш блока", value: hash) }
+                    LabeledContent("Связь", value: root.connected ? "Подключено" : "Нет свежих данных")
+                }
+                if root.connected, let snapshot = root.status {
+                    RootPanel("Валидаторы и RPC") {
+                        ForEach(snapshot.validators) { validator in
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text("Валидатор \(validator.id + 1)").font(.subheadline.weight(.semibold))
+                                if let node = snapshot.consensus?.nodes.first(where: { $0.id == validator.id }) {
+                                    if let rpc = node.status_rpc { LabeledContent("Status", value: rpc.label) }
+                                    if let rpc = node.block_rpc { LabeledContent("Block", value: rpc.label) }
+                                }
+                                if let exit = validator.exit_code { LabeledContent("Код завершения", value: String(exit)) }
+                                if let keys = snapshot.manifest?.validator_keys, keys.indices.contains(validator.id) { RootTechnicalText(label: "Ключ валидатора", value: keys[validator.id]) }
+                            }
+                            if validator.id != snapshot.validators.last?.id { Divider() }
+                        }
+                    }
+                    if let resources = snapshot.resources, !resources.isEmpty {
+                        RootPanel("Ресурсы") {
+                            ForEach(resources) { sample in
+                                LabeledContent(sample.name, value: String(format: "%.1f%% CPU · %@", sample.cpu_pct, ByteCountFormatter.string(fromByteCount: Int64(clamping: sample.rss_bytes), countStyle: .memory)))
+                            }
+                            LabeledContent("Свободно на диске", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: snapshot.free_bytes), countStyle: .file))
+                        }
+                    }
+                    if let notifications = snapshot.notifications {
+                        RootPanel("Уведомления") {
+                            LabeledContent("APNs", value: notifications.configured ? "Настроено" : "Не настроено")
+                            LabeledContent("Подписки", value: notifications.subscriptions.map { String($0) } ?? "—")
+                            LabeledContent("Очередь", value: notifications.queued.map { String($0) } ?? "—")
+                            LabeledContent("Принято APNs", value: String(notifications.accepted_this_run))
+                            if let error = notifications.last_error { RootTechnicalText(label: "Последняя ошибка", value: error) }
+                        }
+                    }
+                }
+                #if os(macOS)
+                RootPanel("Локальная служба") {
+                    Text("Служба Root устанавливается на Mac из репозитория. Локальный адрес: http://127.0.0.1:29100. Для iPhone используется доверенный HTTPS-адрес.").font(.footnote).foregroundStyle(.secondary)
+                }
+                #endif
+            }.navigationTitle("Диагностика")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { showDiagnostics = false } } }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, idealWidth: 600, minHeight: 500)
+        #endif
     }
     private var accessSheet: some View {
         NavigationStack {
             RootPage {
                 if let access = root.access {
-                    RootPanel("Genesis hash") { Text(access.genesis_hash).textSelection(.enabled) }
+                    RootPanel("Сведения о сети") { RootTechnicalText(label: "Genesis hash", value: access.genesis_hash) }
                     RootPanel("Токен шлюза Devnet") { Text(access.token).textSelection(.enabled).privacySensitive() }
                     RootPanel { Text("Адрес шлюза — твой отдельный HTTPS hostname, направленный на порт 29080. Не передавай этот токен посторонним.") }
                 }
-            }.font(.system(.callout, design: .monospaced))
+            }
                 .navigationTitle("Доступ Wallet")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Закрыть") { showAccess = false } } }
         }.frame(minWidth: 300, minHeight: 350)
