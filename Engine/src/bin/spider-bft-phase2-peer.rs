@@ -712,7 +712,9 @@ fn run_peer(
                                         // Rejecting a stale or not-yet-verifiable
                                         // packet must not imply accepting it. Keep
                                         // bounded diagnostic output under replay.
-                                        if rejected_packets <= 8 || rejected_packets % 100 == 0 {
+                                        if rejected_packets <= 8
+                                            || rejected_packets.is_multiple_of(100)
+                                        {
                                             eprintln!("research peer rejected: {reason}");
                                         }
                                     }

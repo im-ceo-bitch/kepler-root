@@ -60,7 +60,7 @@ enum Frame {
         height: u64,
     },
     Evidence {
-        evidence: FinalityEvidence,
+        evidence: Box<FinalityEvidence>,
     },
     Done,
     Error {
@@ -160,7 +160,12 @@ fn incoming(
         match receive(stream)? {
             Frame::GetEvidence { height } if height > 0 && height <= journal.ledger.height() => {
                 let evidence = journal.evidence_at(height)?;
-                send(stream, &Frame::Evidence { evidence })?;
+                send(
+                    stream,
+                    &Frame::Evidence {
+                        evidence: Box::new(evidence),
+                    },
+                )?;
             }
             Frame::Done => return Ok(()),
             _ => {
@@ -265,7 +270,12 @@ fn incoming_live(
                         .map_err(|_| "certified journal lock poisoned")?;
                     state.evidence_at(requested)?
                 };
-                send(stream, &Frame::Evidence { evidence })?;
+                send(
+                    stream,
+                    &Frame::Evidence {
+                        evidence: Box::new(evidence),
+                    },
+                )?;
             }
             Frame::Done => return Ok(()),
             _ => {
@@ -443,7 +453,7 @@ pub fn sync_shared(
 fn request_evidence(stream: &mut TcpStream, height: u64) -> Result<FinalityEvidence, String> {
     send(stream, &Frame::GetEvidence { height })?;
     match receive(stream)? {
-        Frame::Evidence { evidence } if evidence.proposal.height == height => Ok(evidence),
+        Frame::Evidence { evidence } if evidence.proposal.height == height => Ok(*evidence),
         Frame::Error { reason } => Err(format!("certified peer rejected request: {reason}")),
         _ => Err("unexpected or wrong-height evidence from peer".into()),
     }
@@ -726,7 +736,12 @@ mod tests {
             if !matches!(receive(&mut stream)?, Frame::GetEvidence { height: 1 }) {
                 return Err("expected first evidence request".into());
             }
-            send(&mut stream, &Frame::Evidence { evidence: forged })
+            send(
+                &mut stream,
+                &Frame::Evidence {
+                    evidence: Box::new(forged),
+                },
+            )
         });
         let mut target =
             FinalityJournal::open(root.0.join("target"), genesis, set.clone()).unwrap();
@@ -816,7 +831,12 @@ mod tests {
             if !matches!(receive(&mut stream)?, Frame::GetEvidence { height: 1 }) {
                 return Err("expected height 1".into());
             }
-            send(&mut stream, &Frame::Evidence { evidence: forged })
+            send(
+                &mut stream,
+                &Frame::Evidence {
+                    evidence: Box::new(forged),
+                },
+            )
         });
         let target = Arc::new(Mutex::new(
             FinalityJournal::open(root.0.join("shared-forgery"), genesis, set.clone()).unwrap(),
