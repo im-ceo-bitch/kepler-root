@@ -368,7 +368,10 @@ pub fn poll_validator_wallet_rpc(listener: &TcpListener, reactor: &Reactor) -> R
         .set_read_timeout(Some(Duration::from_millis(100)))
         .and_then(|()| stream.set_write_timeout(Some(Duration::from_millis(100))))
     {
-        eprintln!("validator wallet RPC socket setup failed: {:?}", error.kind());
+        eprintln!(
+            "validator wallet RPC socket setup failed: {:?}",
+            error.kind()
+        );
         return Ok(0);
     }
     let (code, payload) = match read_http(&mut stream) {

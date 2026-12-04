@@ -235,7 +235,10 @@ pub fn poll_ingress(
             .set_read_timeout(Some(IO_TIMEOUT))
             .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
         {
-            eprintln!("transaction ingress socket setup failed: {:?}", error.kind());
+            eprintln!(
+                "transaction ingress socket setup failed: {:?}",
+                error.kind()
+            );
             continue;
         }
         let (code, result) = match read_request(&mut stream) {

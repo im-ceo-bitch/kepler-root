@@ -657,7 +657,10 @@ fn native_catchup_beyond_gossip_window_replays_every_certificate() {
     }
     let started = Instant::now();
     loop {
-        assert!(children.0[0].try_wait().unwrap().is_none(), "source stopped");
+        assert!(
+            children.0[0].try_wait().unwrap().is_none(),
+            "source stopped"
+        );
         if let Some(status) = children.0[1].try_wait().unwrap() {
             assert!(
                 status.success(),

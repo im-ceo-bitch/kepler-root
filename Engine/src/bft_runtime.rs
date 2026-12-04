@@ -240,7 +240,8 @@ fn receive(mut stream: TcpStream) -> Result<Incoming, Box<dyn Error>> {
     let mut bytes = vec![0; len];
     read_exact_until(&mut stream, &mut bytes, deadline)?;
     let incoming = serde_json::from_slice(&bytes)?;
-    if matches!(&incoming, Incoming::Consensus(messages) if messages.len() > CONSENSUS_BATCH_LIMIT) {
+    if matches!(&incoming, Incoming::Consensus(messages) if messages.len() > CONSENSUS_BATCH_LIMIT)
+    {
         return Err("consensus batch limit exceeded".into());
     }
     Ok(incoming)
@@ -280,7 +281,11 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
         || c.peers.len() > 16
         || c.listen.port() == 0
         || c.peers.iter().any(|a| a.port() == 0 || *a == c.listen)
-        || c.peers.iter().collect::<std::collections::BTreeSet<_>>().len() != c.peers.len()
+        || c.peers
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != c.peers.len()
         || !(200..=60_000).contains(&c.timeout_ms)
         || (c.wallet_devnet_live && !private_config(&meta))
         || c.duration_ms > 300000
@@ -383,7 +388,8 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
                                     // Do not execute an out-of-order record. A signed
                                     // higher tip triggers a bounded, sequential pull.
                                     if proof.proposal.height > catchup_tip
-                                        && last_hint_check.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL)
+                                        && last_hint_check
+                                            .is_none_or(|t| t.elapsed() >= SYNC_INTERVAL)
                                     {
                                         last_hint_check = Some(Instant::now());
                                         if certified_hint(proof, &validators) {
@@ -674,7 +680,12 @@ mod block3_relay_wire_tests {
         let mut data = [0; 4];
         let error = read_exact_until(&mut server, &mut data, Instant::now()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        read_exact_until(&mut server, &mut data, Instant::now() + Duration::from_secs(1)).unwrap();
+        read_exact_until(
+            &mut server,
+            &mut data,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
         assert_eq!(&data, b"test");
     }
 
