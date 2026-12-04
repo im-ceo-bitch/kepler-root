@@ -35,6 +35,8 @@ Never put the seed phrase, node keys or gateway token in GitHub secrets or sourc
 
 Upload exactly one **`root-update.zip`** to the repository root on `main`. The unpacker accepts `root-update*.zip`, applies files, removes the archive and commits the source. Its completion starts the TestFlight workflow through `workflow_run`; this works even though the unpacker's bot commit does not trigger a normal push build.
 
+UI patch bundles containing a README and patch files are review inputs, not deployable updates. Do not upload them using the root-update ZIP naming convention. Integrate reviewed changes on top of current sources, test the resulting commit, and trigger the unified TestFlight workflow manually. The unpacker does not apply a patch-only ZIP or start a release from it.
+
 The build downloads the unpacker's exact applied-commit SHA and verifies it belongs to `main`. It builds that commit, runs Python and macOS XCTest checks, compiles both archives, then asks Xcode to cloud-sign and upload them. The runner is `macos-26-intel`; it uses the image's installed default Xcode rather than requiring one invented application path. The app deployment target remains macOS 15.
 
 Manual retry: Actions → **Spyder Root - TestFlight iOS and macOS** → Run workflow → choose `both`, `ios`, or `macos`. If one upload succeeded, retry only the failed platform. Build numbers are read from Apple and incremented; the two platform archives get distinct numbers. Keep this workflow as the only publisher for Root to avoid external build-number races.

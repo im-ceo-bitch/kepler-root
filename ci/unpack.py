@@ -45,6 +45,8 @@ with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(archive) as z:
     tops = list(base.iterdir())
     source = tops[0] if len(tops) == 1 and tops[0].is_dir() and not (base/'project.yml').exists() else base
     if not (source/'project.yml').is_file() or not (source/'App/SpyderRootApp.swift').is_file():
+        if any(source.glob('*.patch')) or any(source.glob('*.diff')):
+            raise SystemExit('This ZIP contains source patches, not a complete Spyder Root project. No files were applied. Review and integrate the patches on the current branch, then use the manual TestFlight workflow.')
         raise SystemExit('Not a Spyder Root update: project.yml and App/SpyderRootApp.swift are required')
     copied = 0
     for item in sorted(source.rglob('*')):

@@ -29,6 +29,15 @@ class UnpackTests(unittest.TestCase):
   _,r=self.run_zip(symlink);self.assertNotEqual(r.returncode,0)
  def test_existing_repository_symlink_rejected(self):
   _,r=self.run_zip(existing_link=True);self.assertNotEqual(r.returncode,0)
+ def test_patch_package_leaves_current_sources_untouched(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp); app=root/'App'; app.mkdir(); source=app/'SpyderRootApp.swift'; source.write_text('current')
+   archive=root/'root-update-ui-2.0.zip'
+   with zipfile.ZipFile(archive,'w') as z:
+    z.writestr('README-RU.md','UI patch bundle'); z.writestr('01-root-interface.patch','patch'); z.writestr('reference/App/SpyderRootApp.swift','old')
+   r=subprocess.run([sys.executable,str(SCRIPT)],cwd=root,capture_output=True,text=True)
+   self.assertNotEqual(r.returncode,0); self.assertIn('contains source patches',r.stderr)
+   self.assertEqual(source.read_text(),'current'); self.assertTrue(archive.is_file()); self.assertFalse((root/'reference').exists())
  def test_multiple_archives_rejected(self):
   temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup);root=Path(temp.name)
   for name in ['root-update.zip','root-update-old.zip']:(root/name).write_bytes(b'')
