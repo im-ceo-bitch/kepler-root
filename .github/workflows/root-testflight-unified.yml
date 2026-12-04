@@ -145,6 +145,11 @@ jobs:
             echo '- macOS archive: native Mac app (Intel + Apple Silicon).'
             echo '- Xcode upload steps succeeded for both; Apple TestFlight processing may still be pending.'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Wait for both builds to become available in internal TestFlight
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: node ci/reserve_build.mjs --confirm-testflight
       - name: Remove temporary private key
         if: always()
         run: rm -rf "$RUNNER_TEMP/root-signing"
