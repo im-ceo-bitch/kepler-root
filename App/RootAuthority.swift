@@ -68,6 +68,7 @@ struct RootDeviceProof: Codable {
 struct RootDeviceList: Decodable {
     struct Device: Decodable, Identifiable {
         let public_key: String
+        var enrolled: Int? = nil
         var id: String { public_key }
     }
     let owner: String

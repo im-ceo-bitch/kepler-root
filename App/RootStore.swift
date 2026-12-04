@@ -1,5 +1,8 @@
 import SwiftUI
 import CryptoKit
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor final class RootStore: ObservableObject {
     @Published var hasIdentity = RootVault.exists
@@ -18,6 +21,8 @@ import CryptoKit
     @Published var status: RootStatus?
     @Published var audit: [RootAudit.Entry] = []
     @Published private(set) var devices: RootDeviceList?
+    @Published private(set) var managedSessions: [ManagedRootSession]?
+    @Published private(set) var supportsManagedSessions = false
     @Published var account: RootAccount?
     @Published var access: RootWalletAccess?
     @Published var lastRefresh: Date?
@@ -33,6 +38,11 @@ import CryptoKit
         endpoint = UserDefaults.standard.string(forKey: "root.endpoint") ?? (bundled.hasPrefix("https://") ? bundled : "")
         #if os(macOS)
         if endpoint.isEmpty { endpoint = "http://127.0.0.1:29100" }
+        #else
+        // Upgrade the old Mac-only default on iPhone/iPad; preserve a valid custom HTTPS origin.
+        if endpoint.isEmpty || endpoint == "http://127.0.0.1:29100" {
+            endpoint = bundled.hasPrefix("https://") ? bundled : "https://root.spyder.ac"
+        }
         #endif
         do { let pin = try TrustedDevnet.bundled(); trusted = pin; treasuryAddress = pin.treasury }
         catch { self.error = error.localizedDescription }
@@ -51,19 +61,24 @@ import CryptoKit
             key = resolvedKey; publicKey = RootIdentity.publicKey(resolvedKey)
             hasIdentity = true; unlocked = true; rootAuthority = .unverified
             treasuryAuthority = TreasuryVault.exists ? .connected : .notConnected
-            if !endpoint.isEmpty { await connect(); await refresh() }
+            if !endpoint.isEmpty { await connect(freshUnlock: true); await refresh() }
         } catch { self.error = error.localizedDescription }
     }
     func lock() {
-        devices = nil
+        if let api, let key, let sid = api.managedSessionID {
+            let id = serverID
+            Task { try? await Self.end(api, key: key, serverID: id, sessionID: sid) }
+        }
+        devices = nil; managedSessions = nil; supportsManagedSessions = false
         epoch += 1; key = nil; api = nil; unlocked = false; connected = false
         access = nil; account = nil; status = nil; audit = []; serverID = ""
         lastRefresh = nil; notice = nil; balanceNotice = nil; error = nil; refreshing = false; refreshEpoch = nil
         rootAuthority = .locked
         if treasuryAuthority == .verified { treasuryAuthority = .connected }
     }
-    func connect() async {
-        devices = nil
+    func connect(freshUnlock: Bool = false) async {
+        if let api, api.managedSessionID != nil { lock(); return }
+        devices = nil; managedSessions = nil; supportsManagedSessions = false
         epoch += 1
         api = nil; connected = false; access = nil
         status = nil; account = nil; audit = []; lastRefresh = nil; notice = nil; balanceNotice = nil
@@ -78,12 +93,17 @@ import CryptoKit
             let health = try await candidate.health()
             // Never sign anything for a server that is not the pinned one.
             try RootNetworkTrust.verifyServer(health.server_id, trusted: trusted)
-            let snapshot: RootStatus = try await candidate.request(path: "/admin/status", key: key, serverID: health.server_id)
             guard epoch == sessionEpoch else { return }
-            try RootNetworkTrust.verify(snapshot, serverID: health.server_id, trusted: trusted)
-            api = candidate; serverID = health.server_id; status = snapshot; connected = true; rootAuthority = .verified
+            if health.sessions != nil && !freshUnlock {
+                let confirmed = try RootIdentity.key(RootVault.read())
+                guard RootIdentity.publicKey(confirmed) == RootIdentity.publicKey(key) else { throw RootSessionLost() }
+            }
+            let snapshot = try await verifiedStatus(candidate, health: health, key: key, trusted: trusted, version: sessionEpoch)
+            api = candidate; supportsManagedSessions = candidate.managedSessionID != nil; serverID = health.server_id; status = snapshot; connected = true; rootAuthority = .verified
             endpoint = candidate.origin.absoluteString
             UserDefaults.standard.set(endpoint, forKey: "root.endpoint"); lastRefresh = Date()
+        } catch is RootSessionLost {
+            if epoch == sessionEpoch { lock(); error = RootSessionLost().localizedDescription }
         } catch { if epoch == sessionEpoch { connected = false; self.error = error.localizedDescription } }
     }
     func refresh() async {
@@ -114,7 +134,65 @@ import CryptoKit
                 guard epoch == sessionEpoch else { return }
                 audit = history.entries
             } else if epoch == sessionEpoch { audit = [] }
+        } catch is RootSessionLost {
+            if epoch == sessionEpoch { lock(); error = RootSessionLost().localizedDescription }
         } catch { if epoch == sessionEpoch { connected = false; account = nil; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
+    }
+    private func verifiedStatus(_ candidate: RootAPI, health: RootHealth, key: Curve25519.Signing.PrivateKey,
+                                trusted: TrustedDevnet, version: Int) async throws -> RootStatus {
+        do {
+            guard version == epoch, !Task.isCancelled else { throw CancellationError() }
+            try await openManaged(candidate, health: health, key: key)
+            guard version == epoch, !Task.isCancelled else { throw CancellationError() }
+            let result: RootStatus = try await candidate.request(path: "/admin/status", key: key, serverID: health.server_id)
+            try RootNetworkTrust.verify(result, serverID: health.server_id, trusted: trusted)
+            guard version == epoch, !Task.isCancelled else { throw CancellationError() }
+            return result
+        } catch {
+            if let sid = candidate.managedSessionID { Task { try? await Self.end(candidate, key: key, serverID: health.server_id, sessionID: sid) } }
+            throw error
+        }
+    }
+    private func openManaged(_ api: RootAPI, health: RootHealth, key: Curve25519.Signing.PrivateKey) async throws {
+        #if os(macOS)
+        let platform = "mac", system = "macOS", model = "Mac"
+        #else
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let platform = isPad ? "ipad" : "iphone", system = isPad ? "iPadOS" : "iOS", model = isPad ? "iPad" : "iPhone"
+        #endif
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let label = "\(model) · \(system) \(version.majorVersion).\(version.minorVersion)"
+        try await api.openSessionIfSupported(health, key: key, label: label, platform: platform)
+    }
+    func loadSessions() async {
+        guard connected, supportsManagedSessions, let api, let key else { managedSessions = nil; return }
+        let version = epoch
+        do {
+            let result: ManagedRootSessions = try await api.request(path: "/admin/sessions", key: key, serverID: serverID)
+            if version == epoch { managedSessions = result.sessions }
+        } catch is RootSessionLost {
+            if version == epoch { lock(); error = RootSessionLost().localizedDescription }
+        } catch {
+            if version == epoch { managedSessions = nil }
+        }
+    }
+    private static func end(_ api: RootAPI, key: Curve25519.Signing.PrivateKey, serverID: String, sessionID: String) async throws {
+        let body = try JSONEncoder().encode(["session_id": sessionID])
+        let ack: RootAck = try await api.request(path: "/admin/sessions/end", method: "POST", body: body, key: key, serverID: serverID)
+        guard ack.status == "session_ended" else { throw RootFailure.message("Сервер не подтвердил выход из сеанса.") }
+    }
+    func endSession(_ session: ManagedRootSession) async {
+        guard !busy, connected, let api, api.managedSessionID != nil else { return }
+        let version = epoch
+        busy = true; defer { busy = false }
+        do {
+            let confirmed = try RootIdentity.key(RootVault.read())
+            guard version == epoch, RootIdentity.publicKey(confirmed) == publicKey else { throw CancellationError() }
+            try await Self.end(api, key: confirmed, serverID: serverID, sessionID: session.id)
+            guard version == epoch else { return }
+            if session.current { self.api = nil; lock() }
+            else { await loadSessions() }
+        } catch { if version == epoch { self.error = error.localizedDescription } }
     }
     struct PairInvitation: Codable, Equatable {
         let invitation: String
@@ -190,16 +268,14 @@ import CryptoKit
         guard !busy, let trusted else { throw RootFailure.message("Нет доверенной конфигурации.") }
         busy = true; defer { busy = false }
         let sessionEpoch = epoch
-        let device = try key ?? RootIdentity.key(RootVault.read())
+        let device = try RootIdentity.key(RootVault.read())
         let candidate = try RootAPI(origin: endpoint)
         let health = try await candidate.health()
         try RootNetworkTrust.verifyServer(health.server_id, trusted: trusted)
         guard epoch == sessionEpoch, !Task.isCancelled else { throw CancellationError() }
-        let snapshot: RootStatus = try await candidate.request(path: "/admin/status", key: device, serverID: health.server_id)
-        try RootNetworkTrust.verify(snapshot, serverID: health.server_id, trusted: trusted)
-        guard epoch == sessionEpoch, !Task.isCancelled else { throw CancellationError() }
+        let snapshot = try await verifiedStatus(candidate, health: health, key: device, trusted: trusted, version: sessionEpoch)
         epoch += 1; key = device; publicKey = RootIdentity.publicKey(device); hasIdentity = true
-        api = candidate; serverID = health.server_id; status = snapshot; lastRefresh = Date()
+        api = candidate; supportsManagedSessions = candidate.managedSessionID != nil; serverID = health.server_id; status = snapshot; lastRefresh = Date()
         endpoint = candidate.origin.absoluteString; UserDefaults.standard.set(endpoint, forKey: "root.endpoint")
         connected = true; unlocked = true; rootAuthority = .verified; error = nil
     }

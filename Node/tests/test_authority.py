@@ -74,12 +74,13 @@ class AuthorityTests(unittest.TestCase):
         self.root.close(); self.root.notifications.close(); self.root.db.close(); self.temp.cleanup()
 
     # --- HTTP helpers -----------------------------------------------------
-    def call(self, method, path, payload=None, key=None, nonce=None, stamp=None, server_id=None):
+    def call(self, method, path, payload=None, key=None, nonce=None, stamp=None, server_id=None, session=None):
         body = b'' if payload is None else encoded(payload)
         key = key or self.admin; stamp = str(stamp or int(time.time())); nonce = nonce or secrets.token_hex(16)
-        msg = preimage(server_id or self.root.server_id, stamp, nonce, method, path, body)
+        msg = preimage(server_id or self.root.server_id, stamp, nonce, method, path, body, session)
         headers = {'X-Root-Key': public(key), 'X-Root-Time': stamp, 'X-Root-Nonce': nonce,
                    'X-Root-Signature': key.sign(msg).hex(), 'Content-Type': 'application/json'}
+        if session is not None: headers['X-Root-Session']=session
         req = Request(self.base+path, data=body if method == 'POST' else None, headers=headers, method=method)
         try:
             with urlopen(req) as res: return res.status, json.load(res)
@@ -100,6 +101,53 @@ class AuthorityTests(unittest.TestCase):
     def pending(self): return self.root.db.execute('SELECT * FROM pending').fetchone()
 
     # --- Root Authority ---------------------------------------------------
+    def open_session(self,key=None,label='Test Mac'):
+        code,value=self.call('POST','/admin/sessions/open',{'label':label,'platform':'mac'},key=key)
+        self.assertEqual(code,200,value)
+        return value['session_id']
+
+    def test_session_enforcement_binding_and_end(self):
+        self.root.sessions_required=True
+        self.assertEqual(self.call('GET','/admin/status')[0],401)
+        sid=self.open_session(); other=self.open_session(label='Second Mac')
+        nonce=secrets.token_hex(16)
+        self.assertEqual(self.call('GET','/admin/status',session=sid,nonce=nonce)[0],200)
+        self.assertEqual(self.call('GET','/admin/status',session=sid,nonce=nonce)[0],409)
+        self.assertEqual(self.call('GET','/admin/status',session=sid,server_id='1'*32)[0],401)
+        code,value=self.call('GET','/admin/sessions',session=other)
+        self.assertEqual(code,200); self.assertEqual({e['id'] for e in value['sessions'] if e['current']},{other})
+        self.assertEqual(self.call('POST','/admin/sessions/end',{'session_id':sid},session=other)[0],200)
+        self.assertEqual(self.call('GET','/admin/status',session=sid)[0],401)
+        self.assertEqual(self.call('GET','/admin/status',session=other)[0],200)
+        self.assertEqual(self.call('POST','/admin/devices/revoke',{'public_key':public(self.admin)},session=other)[0],409)
+
+    def test_session_revocation_scope_and_treasury_stay_independent(self):
+        key=Ed25519PrivateKey.generate()
+        with self.root.lock,self.root.db:self.root.db.execute('INSERT INTO root_devices VALUES (?,?)',(public(key),int(time.time())))
+        owner=self.open_session(); device=self.open_session(key)
+        self.assertEqual(self.call('GET','/admin/status',key=key,session=owner)[0],401)
+        self.assertEqual(self.call('GET','/admin/sessions',key=key,session=device)[1]['sessions'][0]['id'],device)
+        self.assertEqual(self.call('POST','/admin/sessions/end',{'session_id':owner},key=key,session=device)[0],404)
+        self.assertEqual(self.call('GET','/admin/devices',key=key,session=device)[0],403)
+        self.assertNotEqual(self.call('POST','/admin/treasury/authority',self.proof(self.admin),session=owner)[0],200)
+        self.assertEqual(self.call('POST','/admin/devices/revoke',{'public_key':public(key)},session=owner)[0],200)
+        with self.root.lock,self.root.db:
+            self.assertIsNotNone(self.root.db.execute('SELECT ended FROM root_sessions WHERE id=?',(device,)).fetchone()[0])
+            self.root.db.execute('INSERT INTO root_devices VALUES (?,?)',(public(key),int(time.time())))
+        self.assertEqual(self.call('GET','/admin/status',key=key,session=device)[0],401)
+
+    def test_session_expiry_limit_and_poll_does_not_replace_action(self):
+        self.assertEqual(self.call('GET','/admin/status')[0],200)
+        sid=self.open_session()
+        self.assertEqual(self.call('POST','/admin/network/autostart',{'enabled':False},session=sid)[0],200)
+        self.assertEqual(self.call('GET','/admin/status',session=sid)[0],200)
+        self.assertEqual(self.call('GET','/admin/sessions',session=sid)[1]['sessions'][0]['last_action'],'/admin/network/autostart')
+        with patch.object(service,'SESSION_MAX',1):
+            self.assertEqual(self.call('POST','/admin/sessions/open',{'label':'Test','platform':'mac'})[0],409)
+        with self.root.lock,self.root.db:self.root.db.execute('UPDATE root_sessions SET expires=0 WHERE id=?',(sid,))
+        self.assertEqual(self.call('GET','/admin/status',session=sid)[0],401)
+        self.assertNotEqual(self.open_session(),sid)
+
     def test_qr_pairing_requires_owner_approval_and_is_one_time(self):
         create='/admin/pair/create'; status='/admin/pair/status'; approve='/admin/pair/approve'; claim='/pair/claim'
         device=Ed25519PrivateKey.generate(); other=Ed25519PrivateKey.generate()

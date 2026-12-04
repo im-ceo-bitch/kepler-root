@@ -26,8 +26,9 @@ def private_write(path, value):
         f.write(value);f.flush();os.fsync(f.fileno())
     os.replace(tmp,path)
 
-def preimage(server_id, stamp, nonce, method, path, body):
-    return ('SPYDER/ROOT/REQUEST/V1\n'+server_id+'\n'+stamp+'\n'+nonce+'\n'+method+'\n'+path+'\n'+hashlib.sha256(body).hexdigest()).encode()
+def preimage(server_id, stamp, nonce, method, path, body, session=None):
+    prefix = 'SPYDER/ROOT/REQUEST/V1\n'+server_id if session is None else 'SPYDER/ROOT/REQUEST/V2\n'+server_id+'\n'+session
+    return (prefix+'\n'+stamp+'\n'+nonce+'\n'+method+'\n'+path+'\n'+hashlib.sha256(body).hexdigest()).encode()
 
 # Two independent authorities (Variant C):
 # * Root Authority: the primary owner key in owner.json and owner-enrolled device keys.
@@ -38,6 +39,7 @@ def preimage(server_id, stamp, nonce, method, path, body):
 #   (and again by the gateway and the chain). The admin key alone cannot move funds.
 ADMIN_ROUTES=frozenset({
     ('GET','/admin/status'),('GET','/admin/audit'),('GET','/admin/notifications'),
+    ('POST','/admin/sessions/open'),('GET','/admin/sessions'),('POST','/admin/sessions/end'),
     ('GET','/admin/treasury'),('GET','/admin/authority'),          # read-only views
     ('POST','/admin/network/create'),('POST','/admin/network/start'),
     ('POST','/admin/network/stop'),('POST','/admin/network/restart'),
@@ -56,6 +58,14 @@ def route_authority(method,path):
     if (method,path) in ADMIN_ROUTES:return 'admin'
     return None
 
+SESSION_OPEN='/admin/sessions/open'
+SESSION_LIST='/admin/sessions'
+SESSION_END='/admin/sessions/end'
+SESSION_ROUTES=frozenset({SESSION_OPEN,SESSION_LIST,SESSION_END})
+SESSION_TTL=12*3600
+SESSION_MAX=12
+SESSION_ACTIVE=90
+SESSION_QUIET=frozenset({SESSION_OPEN,SESSION_LIST,SESSION_END,'/admin/pair/status'})
 PAIR_CLAIM='/pair/claim'
 PAIR_OWNER=frozenset({'/admin/pair/create','/admin/pair/status','/admin/pair/approve'})
 OWNER_ONLY=PAIR_OWNER | frozenset({'/admin/devices','/admin/devices/enroll','/admin/devices/revoke','/admin/network/create','/admin/wallet-access',
@@ -80,6 +90,10 @@ class RootService:
         self.db.execute('CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER, action TEXT, result TEXT)')
         self.db.execute('CREATE TABLE IF NOT EXISTS root_devices (public_key TEXT PRIMARY KEY, enrolled INTEGER NOT NULL)')
+        self.sessions_required=(self.home/'require-root-sessions').is_file()
+        self.db.execute('CREATE TABLE IF NOT EXISTS root_sessions (id TEXT PRIMARY KEY, owner_key TEXT NOT NULL, label TEXT NOT NULL, platform TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, seen INTEGER NOT NULL, ended INTEGER, last_action TEXT, last_action_at INTEGER)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS root_session_owner ON root_sessions(owner_key, expires)')
+        self.db.execute('DELETE FROM root_sessions WHERE ended IS NOT NULL OR expires <= ?',(int(time.time()),))
         self.db.execute('CREATE TABLE IF NOT EXISTS root_pairing (singleton INTEGER PRIMARY KEY CHECK(singleton=1), invitation TEXT NOT NULL, expires INTEGER NOT NULL, public_key TEXT)')
         self.db.execute('CREATE TABLE IF NOT EXISTS pending (singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT NOT NULL)')
         self.db.commit()
@@ -104,12 +118,13 @@ class RootService:
         self.verify_block=verify_block; self.transaction_id=transaction_id; self.canonical_genesis=canonical_genesis
     def authorize(self,headers,method,path,body):
         key=headers.get('X-Root-Key','');stamp=headers.get('X-Root-Time','');nonce=headers.get('X-Root-Nonce','')
-        signature=headers.get('X-Root-Signature','')
-        if hasattr(headers,"get_all") and any(len(headers.get_all(h, []))>1 for h in ("X-Root-Key","X-Root-Time","X-Root-Nonce","X-Root-Signature")):raise Rejected("ambiguous_authorization",401)
+        signature=headers.get('X-Root-Signature',''); session=headers.get('X-Root-Session')
+        if session is not None and (not HEX64.fullmatch(session) or path in {PAIR_CLAIM,SESSION_OPEN}):raise Rejected('invalid_session',401)
+        if hasattr(headers,"get_all") and any(len(headers.get_all(h, []))>1 for h in ("X-Root-Key","X-Root-Time","X-Root-Nonce","X-Root-Signature","X-Root-Session")):raise Rejected("ambiguous_authorization",401)
         if not HEX64.fullmatch(key) or not re.fullmatch(r'[0-9]{10,12}',stamp) or not re.fullmatch(r'[0-9a-f]{32}',nonce):raise Rejected('unauthorized',401)
         now=int(time.time())
         if abs(now-int(stamp))>60 or not re.fullmatch(r'[0-9a-f]{128}',signature):raise Rejected('expired_or_invalid_signature',401)
-        try: Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(bytes.fromhex(signature),preimage(self.server_id,stamp,nonce,method,path,body))
+        try: Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(bytes.fromhex(signature),preimage(self.server_id,stamp,nonce,method,path,body,session))
         except Exception: raise Rejected('invalid_signature',401)
         # Claim is signed by an as-yet unenrolled key, with no access to admin routes.
         # The invitation and claim row enforce single use without allocating nonce rows.
@@ -119,11 +134,57 @@ class RootService:
                 if self.db.execute('SELECT 1 FROM root_devices WHERE public_key=?',(key,)).fetchone() is None:
                     raise Rejected('unauthorized',401)
                 if path in OWNER_ONLY:raise Rejected('owner_required',403)
+            if session is not None:
+                if not self.db.execute('SELECT 1 FROM root_sessions WHERE id=? AND owner_key=? AND ended IS NULL AND expires>?',(session,key,now)).fetchone():
+                    raise Rejected('session_ended_or_expired',401)
+            elif path!=SESSION_OPEN and (self.sessions_required or path in SESSION_ROUTES):
+                raise Rejected('session_required',401)
             self.db.execute('DELETE FROM nonces WHERE expires < ?',(now,))
             try:self.db.execute('INSERT INTO nonces VALUES (?,?)',(nonce,now+120));self.db.commit()
             except sqlite3.IntegrityError:
                 self.db.rollback();raise Rejected('replayed_request',409)
         return key
+    def session_command(self,path,b,actor,session):
+        now=int(time.time())
+        if path==SESSION_OPEN:
+            label,platform=b.get('label'),b.get('platform')
+            if (set(b)!={'label','platform'} or not isinstance(label,str) or len(label)>48 or
+                    label!=label.strip() or not label or not all(c.isprintable() for c in label) or
+                    platform not in ('iphone','ipad','mac','other')):
+                raise Rejected('invalid_session_metadata',422)
+            with self.db:
+                self.db.execute('DELETE FROM root_sessions WHERE ended IS NOT NULL OR expires <= ?',(now,))
+                if self.db.execute('SELECT count(*) FROM root_sessions WHERE owner_key=?',(actor,)).fetchone()[0]>=SESSION_MAX:
+                    raise Rejected('session_limit_reached',409)
+                sid=secrets.token_hex(32); expires=now+SESSION_TTL
+                self.db.execute('INSERT INTO root_sessions VALUES (?,?,?,?,?,?,?,NULL,NULL,NULL)',(sid,actor,label,platform,now,expires,now))
+                self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(now,SESSION_OPEN,'ok'))
+            return dict(session_id=sid,expires=expires)
+        if path==SESSION_LIST:
+            if b:raise Rejected('invalid_session_request',422)
+            rows=self.db.execute("""SELECT s.id,s.owner_key,s.label,s.platform,s.created,s.expires,s.seen,s.last_action,s.last_action_at,d.enrolled
+                FROM root_sessions s LEFT JOIN root_devices d ON d.public_key=s.owner_key
+                WHERE s.ended IS NULL AND s.expires>? AND (s.owner_key=? OR d.public_key IS NOT NULL)
+                    AND (?=? OR s.owner_key=?) ORDER BY s.seen DESC,s.created DESC LIMIT 250""",(now,self.owner,actor,self.owner,actor)).fetchall()
+            return {'sessions':[dict(id=i,label=label,platform=platform,created=created,expires=expires,
+                last_seen=seen,last_action=action,last_action_at=action_at,enrolled=enrolled,
+                current=i==session,active=i==session or seen>=now-SESSION_ACTIVE,role='owner' if key==self.owner else 'administrator')
+                for i,key,label,platform,created,expires,seen,action,action_at,enrolled in rows]}
+        target=b.get('session_id')
+        if set(b)!={'session_id'} or not isinstance(target,str) or not HEX64.fullmatch(target):raise Rejected('invalid_session_request',422)
+        with self.db:
+            if not self.db.execute('UPDATE root_sessions SET ended=? WHERE id=? AND ended IS NULL AND expires>? AND (?=? OR owner_key=?)',
+                (now,target,now,actor,self.owner,actor)).rowcount:raise Rejected('session_unavailable',404)
+            self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(now,SESSION_END,'ok'))
+        return {'status':'session_ended'}
+    def record_session(self,session,method,path):
+        if session is None:return
+        now=int(time.time())
+        with self.db:
+            if method=='POST' and path not in SESSION_QUIET:
+                self.db.execute('UPDATE root_sessions SET seen=?,last_action=?,last_action_at=? WHERE id=? AND ended IS NULL',(now,path,now,session))
+            else:self.db.execute('UPDATE root_sessions SET seen=? WHERE id=? AND ended IS NULL AND seen<?',(now,session,now))
+
     def pairing(self,path,b,actor):
         now=int(time.time())
         if path!=PAIR_CLAIM and actor!=self.owner:raise Rejected('owner_required',403)
@@ -174,6 +235,7 @@ class RootService:
             with self.db:
                 if not self.db.execute('DELETE FROM root_devices WHERE public_key=?',(key,)).rowcount:
                     raise Rejected('device_not_registered',404)
+                self.db.execute('UPDATE root_sessions SET ended=? WHERE owner_key=? AND ended IS NULL',(now,key))
                 self.db.execute('INSERT INTO audit(at,action,result) VALUES(?,?,?)',(now,path,key))
             return {'status':'device_revoked'}
         if set(b)!={'public_key','timestamp','nonce','signature'}:raise Rejected('invalid_device_request',422)
@@ -599,7 +661,7 @@ class RootService:
                 # Never restart a signer or stop the HTTP service because monitoring failed.
                 self.notifications.last_error='monitor_cycle_failed'
 
-    def handle(self,method,path,body,actor=None):
+    def handle(self,method,path,body,actor=None,session=None):
         with self.lock:
             if self.monitor_stop.is_set():raise Rejected('service_shutting_down',503)
             claim=method=='POST' and path==PAIR_CLAIM
@@ -607,6 +669,7 @@ class RootService:
             if (claim or path in PAIR_OWNER) and len(body)>512:raise Rejected('body_too_large',413)
             b=json.loads(body or b'{}')
             if not isinstance(b,dict):raise Rejected('invalid_json')
+            if path in SESSION_ROUTES:return self.session_command(path,b,actor,session)
             if claim or path in PAIR_OWNER:return self.pairing(path,b,actor)
             if method=='GET' and path=='/admin/status':return self.status()
             if path in ('/admin/devices','/admin/devices/enroll','/admin/devices/revoke'):
@@ -665,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
             body=self.rfile.read(length)
             if len(body)!=length:raise Rejected('incomplete_body')
             if self.command=='GET' and self.path=='/health':
-                data={'service':'spyder-root','version':1,'server_id':self.server.root.server_id}
+                data={'service':'spyder-root','version':1,'server_id':self.server.root.server_id,'sessions':'required' if self.server.root.sessions_required else 'supported'}
             elif self.command=='POST' and self.path in WALLET_PATHS:
                 if len(self.headers.get_all('Authorization',[]))!=1:raise Rejected('unauthorized',401)
                 with self.server.root.lock:data=self.server.root.wallet_notifications(self.headers,self.path,body)
@@ -673,7 +736,11 @@ class Handler(BaseHTTPRequestHandler):
                 # Serialize the authorization decision with execution and revocation.
                 with self.server.root.lock:
                     actor=self.server.root.authorize(self.headers,self.command,self.path,body)
-                    data=self.server.root.handle(self.command,self.path,body,actor=actor)
+                    session=self.headers.get('X-Root-Session')
+                    data=self.server.root.handle(self.command,self.path,body,actor=actor,session=session)
+                    # Presence bookkeeping cannot turn a successful operation into a false failure.
+                    try:self.server.root.record_session(session,self.command,self.path)
+                    except sqlite3.Error:pass
             self.reply(200,data)
         except Rejected as e:self.reply(e.status,{'error':e.code})
         except (ValueError,TypeError,KeyError):self.reply(400,{'error':'invalid_request'})

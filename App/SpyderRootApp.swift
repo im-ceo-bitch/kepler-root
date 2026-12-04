@@ -53,7 +53,7 @@ private enum RootPresentationError {
     static func summary(_ message: String) -> String {
         let text = message.lowercased()
         if text.contains("unauthorized") || text.contains("http 401") {
-            return "Сервер не подтвердил доступ этого устройства. Проверьте подключение в разделе «Устройства и сеансы»."
+            return "Сервер не подтвердил доступ этого устройства. Проверьте подключение в разделе «Устройства»."
         }
         if text.contains("tls") || text.contains("certificate") {
             return "Не удалось установить защищённое соединение. Проверьте адрес сервера и подключение к интернету."
@@ -562,7 +562,8 @@ private struct RootDevicesSheet: View {
                                 approvalProof = proof; approvalKey = proof.public_key; askApproval = true
                             }.disabled(root.busy)
                             ForEach(devices.devices) { device in
-                                RootMenuRow(icon: "person.badge.key", title: "Подключённый ключ", subtitle: "Административный доступ", chevron: false)
+                                RootMenuRow(icon: "person.badge.key", title: "Подключённое устройство", subtitle: "Авторизовано · администратор", chevron: false)
+                                if let enrolled = device.enrolled { LabeledContent("Подключено") { Text(Date(timeIntervalSince1970: TimeInterval(enrolled)), format: .dateTime.day().month().year()) } }
                                 DisclosureGroup("Идентификатор") { RootTechnicalText(label: "Публичный ключ", value: device.public_key) }
                                 Button("Отозвать доступ", role: .destructive) {
                                     approvalProof = nil; approvalKey = device.public_key; askApproval = true
@@ -595,6 +596,80 @@ private struct RootDevicesSheet: View {
     }
 }
 
+private struct RootSessionsSheet: View {
+    @EnvironmentObject private var root: RootStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var target: ManagedRootSession?
+    @State private var confirmEnd = false
+
+    var body: some View {
+        NavigationStack {
+            RootPage {
+                RootPageHeading(title: "Активные сеансы", subtitle: "Входы и недавняя активность в Root")
+                if !root.connected || !root.supportsManagedSessions {
+                    RootPanel {
+                        Label(root.connected ? "Сервер работает в режиме совместимости" : "Нет подключения", systemImage: "info.circle")
+                        Text("Авторизация устройства не означает, что у него есть активный сеанс.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else if let sessions = root.managedSessions {
+                    if sessions.isEmpty { RootPanel { Text("Сервер не вернул активных сеансов.") } }
+                    ForEach(sessions) { session in
+                        RootPanel {
+                            RootMenuRow(icon: icon(session.platform), title: session.label,
+                                        subtitle: session.role == "owner" ? "Владелец" : "Администратор", chevron: false)
+                            if session.current { Label("Текущий сеанс", systemImage: "person.crop.circle.badge.checkmark").font(.footnote.weight(.semibold)) }
+                            Label(session.active ? "Недавно на связи" : "Нет недавней активности", systemImage: session.active ? "checkmark.circle" : "clock")
+                                .font(.subheadline)
+                            LabeledContent("Открыт") { stamp(session.created) }
+                            LabeledContent("Последняя связь") { stamp(session.last_seen) }
+                            if let enrolled = session.enrolled { LabeledContent("Подключён") { stamp(enrolled) } }
+                            if let action = session.last_action, let at = session.last_action_at {
+                                LabeledContent("Последнее действие") { stamp(at) }
+                                Text(actionName(action)).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Button("Завершить сеанс", role: .destructive) { target = session; confirmEnd = true }
+                                .buttonStyle(RootActionStyle(kind: .destructive)).disabled(root.busy)
+                        }
+                    }
+                } else {
+                    RootPanel { Text("Сведения о сеансах пока недоступны.").foregroundStyle(.secondary) }
+                }
+            }
+            .navigationTitle("Сеансы")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) { Button { Task { await root.loadSessions() } } label: { Label("Обновить", systemImage: "arrow.clockwise") } }
+            }
+            .task {
+                while !Task.isCancelled {
+                    await root.loadSessions()
+                    do { try await Task.sleep(for: .seconds(8)) } catch { break }
+                }
+            }
+            .confirmationDialog("Завершить сеанс?", isPresented: $confirmEnd, titleVisibility: .visible) {
+                Button("Завершить", role: .destructive) { if let target { Task { await root.endSession(target) } } }
+            } message: { Text("Авторизация устройства сохранится. Для нового входа понадобится разблокировать Root.") }
+        }
+    }
+    private func stamp(_ value: Int) -> Text { Text(Date(timeIntervalSince1970: TimeInterval(value)), format: .dateTime.day().month().hour().minute()) }
+    private func icon(_ platform: String) -> String {
+        switch platform { case "iphone": "iphone"; case "ipad": "ipad"; case "mac": "desktopcomputer"; default: "laptopcomputer.and.iphone" }
+    }
+    private func actionName(_ path: String) -> String {
+        switch path {
+        case "/admin/network/start": "Запуск сети"
+        case "/admin/network/stop": "Остановка сети"
+        case "/admin/network/restart": "Перезапуск сети"
+        case "/admin/network/autostart": "Настройка автозапуска"
+        case "/admin/pair/approve", "/admin/devices/enroll": "Подключение устройства"
+        case "/admin/devices/revoke": "Отзыв доступа"
+        case "/admin/treasury/authority": "Проверка финансового доступа"
+        case "/admin/treasury/transfer": "Запрос на выдачу SPD"
+        default: "Действие в Root"
+        }
+    }
+}
+
 private struct RootConsole: View {
     @EnvironmentObject private var root: RootStore
     @State private var selection: RootSection? = .overview
@@ -603,6 +678,7 @@ private struct RootConsole: View {
     @State private var amount = ""
     @State private var showTreasuryImport = false
     @State private var showRootDevices = false
+    @State private var showRootSessions = false
     #if os(macOS)
     @State private var confirmCopyLegacyTreasury = false
     #endif
@@ -681,6 +757,7 @@ private struct RootConsole: View {
             }
         }
         .sheet(isPresented: $showRootDevices) { RootDevicesSheet().environmentObject(root) }
+        .sheet(isPresented: $showRootSessions) { RootSessionsSheet().environmentObject(root) }
         .sheet(isPresented: $showTreasuryImport, onDismiss: { treasuryPhrase = "" }) { treasuryImportSheet }
         .confirmationDialog("Остановить все четыре валидатора?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Остановить сеть", role: .destructive) { Task { await root.command("/admin/network/stop") } }
@@ -1171,7 +1248,9 @@ private struct RootConsole: View {
                 }
             }
             RootPanel("Доступ") {
-                Button { showRootDevices = true } label: { RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Устройства и сеансы", subtitle: "Управление авторизацией") }.buttonStyle(.plain).disabled(blocked)
+                Button { showRootDevices = true } label: { RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Устройства", subtitle: "Управление авторизацией") }.buttonStyle(.plain).disabled(blocked)
+                Divider()
+                Button { showRootSessions = true } label: { RootMenuRow(icon: "clock.badge.checkmark", title: "Активные сеансы", subtitle: "Последняя связь и завершение входа") }.buttonStyle(.plain).disabled(blocked)
                 Divider()
                 Button { navigate(.treasury) } label: { RootMenuRow(icon: "lock.shield", title: "Финансовая безопасность", subtitle: "Отдельные права на переводы") }.buttonStyle(.plain)
                 Divider()
@@ -1180,8 +1259,10 @@ private struct RootConsole: View {
             RootPanel("Система") {
                 #if os(iOS)
                 NavigationLink { audit.navigationTitle("Журнал") } label: { RootMenuRow(icon: "list.bullet.rectangle", title: "Журнал операций", subtitle: "История действий") }.buttonStyle(.plain)
-                Divider()
+                #else
+                Button { navigate(.audit) } label: { RootMenuRow(icon: "list.bullet.rectangle", title: "Журнал операций", subtitle: "История действий") }.buttonStyle(.plain)
                 #endif
+                Divider()
                 Button { showDiagnostics = true } label: { RootMenuRow(icon: "stethoscope", title: "Диагностика и версия", subtitle: "Технические сведения") }.buttonStyle(.plain)
                 Divider()
                 Button { root.lock() } label: { RootMenuRow(icon: "lock", title: "Заблокировать приложение", subtitle: "Завершить локальный доступ") }.buttonStyle(.plain)

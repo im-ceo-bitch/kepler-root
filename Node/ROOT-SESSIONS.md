@@ -1,4 +1,4 @@
-# Root sessions — implementation contract (not deployed)
+# Root sessions — protocol and rollout
 
 A device is an authorized Root public key. A session is a revocable login
 instance of that key, not a new device grant. Two installations using the same
@@ -42,3 +42,10 @@ separate sessions, but per-device revocation requires independent keys.
   on isolated data. Test expiration, explicit logout, remote termination,
   replay, cross-key/session and cross-server rejection, concurrent revocation,
   owner protection, rollback affordances and unchanged Treasury permissions.
+
+The service advertises managed sessions in /health. A server without that field is
+legacy; the UI shows no managed sessions rather than inferring presence. The
+local require-root-sessions marker selects enforcement at server start; deploy
+with it absent until Apple clients are verified. Never use it to initialise
+or start the network. Before replacing server code, preserve the live auth
+DB in place and take a consistent snapshot; never roll that DB back to revert code.

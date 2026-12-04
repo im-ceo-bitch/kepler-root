@@ -26,9 +26,10 @@ enum RootIdentity {
     }
     static func publicKey(_ key: Curve25519.Signing.PrivateKey) -> String { hex(key.publicKey.rawRepresentation) }
     static func hex(_ bytes: Data) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
-    static func requestBytes(serverID: String, time: String, nonce: String, method: String, path: String, body: Data) -> Data {
+    static func requestBytes(serverID: String, time: String, nonce: String, method: String, path: String, body: Data, session: String? = nil) -> Data {
         let digest = hex(Data(SHA256.hash(data: body)))
-        return Data("SPYDER/ROOT/REQUEST/V1\n\(serverID)\n\(time)\n\(nonce)\n\(method)\n\(path)\n\(digest)".utf8)
+        let context = session.map { "SPYDER/ROOT/REQUEST/V2\n\(serverID)\n\($0)" } ?? "SPYDER/ROOT/REQUEST/V1\n\(serverID)"
+        return Data("\(context)\n\(time)\n\(nonce)\n\(method)\n\(path)\n\(digest)".utf8)
     }
 }
 

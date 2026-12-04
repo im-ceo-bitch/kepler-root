@@ -1,7 +1,18 @@
 import Foundation
 import CryptoKit
 
-struct RootHealth: Decodable { let service: String; let version: Int; let server_id: String }
+struct RootHealth: Decodable { let service: String; let version: Int; let server_id: String; var sessions: String? = nil }
+struct ManagedRootSession: Decodable, Identifiable {
+    let id: String; let label: String; let platform: String; let role: String
+    let created: Int; let expires: Int; let last_seen: Int; let enrolled: Int?
+    let last_action: String?; let last_action_at: Int?
+    let current: Bool; let active: Bool
+}
+struct ManagedRootSessions: Decodable { let sessions: [ManagedRootSession] }
+private struct ManagedRootSessionOpen: Decodable { let session_id: String; let expires: Int }
+struct RootSessionLost: LocalizedError {
+    var errorDescription: String? { "Сеанс завершён или истёк. Разблокируйте Root заново." }
+}
 struct RootManifest: Decodable {
     let chain_id: String; let genesis_hash: String; let treasury: String
     let supply_spd: String; let created_at: Int; let validator_keys: [String]; let network: String
@@ -121,6 +132,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sen
 
 final class RootAPI {
     let origin: URL
+    private(set) var managedSessionID: String?
     private let session: URLSession
     init(origin: String) throws {
         let text = origin.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -144,6 +156,18 @@ final class RootAPI {
         }
         return value
     }
+    func openSessionIfSupported(_ health: RootHealth, key: Curve25519.Signing.PrivateKey, label: String, platform: String) async throws {
+        guard let capability = health.sessions else { return }
+        guard capability == "supported" || capability == "required" else {
+            throw RootFailure.message("Сервер использует неизвестный режим сеансов.")
+        }
+        let body = try JSONEncoder().encode(["label": label, "platform": platform])
+        let opened: ManagedRootSessionOpen = try await request(path: "/admin/sessions/open", method: "POST", body: body, key: key, serverID: health.server_id)
+        guard TrustedDevnet.isHex(opened.session_id, 64), Double(opened.expires) > Date().timeIntervalSince1970 else {
+            throw RootFailure.message("Сервер не подтвердил новый сеанс.")
+        }
+        managedSessionID = opened.session_id
+    }
     func request<T: Decodable>(path: String, method: String = "GET", body: Data = Data(),
                                key: Curve25519.Signing.PrivateKey? = nil, serverID: String = "") async throws -> T {
         guard path.hasPrefix("/admin/") || path == "/health" || (path == "/pair/claim" && method == "POST" && key != nil) else { throw RootFailure.message("Некорректный маршрут.") }
@@ -154,7 +178,9 @@ final class RootAPI {
         if let key {
             let stamp = String(Int(Date().timeIntervalSince1970))
             let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-            let signed = RootIdentity.requestBytes(serverID: serverID, time: stamp, nonce: nonce, method: method, path: path, body: body)
+            let sid = path.hasPrefix("/admin/") && path != "/admin/sessions/open" ? managedSessionID : nil
+            let signed = RootIdentity.requestBytes(serverID: serverID, time: stamp, nonce: nonce, method: method, path: path, body: body, session: sid)
+            if let sid { req.setValue(sid, forHTTPHeaderField: "X-Root-Session") }
             req.setValue(RootIdentity.publicKey(key), forHTTPHeaderField: "X-Root-Key")
             req.setValue(stamp, forHTTPHeaderField: "X-Root-Time")
             req.setValue(nonce, forHTTPHeaderField: "X-Root-Nonce")
@@ -164,6 +190,9 @@ final class RootAPI {
         guard let http = response as? HTTPURLResponse, data.count <= 2_000_000 else { throw RootFailure.message("Некорректный ответ сервера.") }
         guard (200..<300).contains(http.statusCode) else {
             let fault = (try? JSONDecoder().decode(RootHTTPFault.self, from: data).error) ?? "request_failed"
+            if http.statusCode == 401 && ((managedSessionID != nil && path.hasPrefix("/admin/")) || fault == "session_required") {
+                throw RootSessionLost()
+            }
             throw RootFailure.message("Сервер: \(fault) (HTTP \(http.statusCode)).")
         }
         return try JSONDecoder().decode(T.self, from: data)
