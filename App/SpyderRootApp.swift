@@ -12,6 +12,9 @@ import AppKit
 
 @main struct SpyderRootApp: App {
     @StateObject private var root = RootStore()
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(ConnectRootAppDelegate.self) private var connectDelegate
+    #endif
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
@@ -30,14 +33,56 @@ import AppKit
     }
 }
 
-struct RootScene: View {
+@MainActor struct RootScene: View {
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var root: RootStore
+    #if os(macOS) && SPIDER_CONNECT_LOCAL
+    @State private var localConnect = true
+    @ObservedObject private var localConnectModel = ConnectModel.shared
+    #endif
+    private var concealRoot: Bool {
+        #if os(macOS) && SPIDER_CONNECT_LOCAL
+        if localConnect { return false }
+        #endif
+        return phase != .active
+    }
     var body: some View {
-        Group { if root.unlocked { RootConsole() } else { RootWelcome() } }
+        Group {
+            #if os(macOS) && SPIDER_CONNECT_LOCAL
+            if localConnect {
+                NavigationSplitView {
+                    List {
+                        Section("Устройства") {
+                            Label("Spider Connect", systemImage: "cable.connector")
+                                .foregroundStyle(RootDesign.accent)
+                                .accessibilityAddTraits(.isSelected)
+                        }
+                        Section("Spyder Root") {
+                            Button { localConnect = false } label: {
+                                Label("Открыть Root", systemImage: "square.grid.2x2")
+                            }.buttonStyle(.plain).disabled(localConnectModel.busy || localConnectModel.diagnosing)
+                        }
+                    }.listStyle(.sidebar).navigationTitle("Spyder Root")
+                        .navigationSplitViewColumnWidth(min: 185, ideal: 215)
+                } detail: {
+                    SpiderConnectWorkspace().navigationTitle("Spider Connect")
+                }
+            } else if root.unlocked { RootConsole() } else {
+                VStack(spacing: 0) {
+                    RootWelcome()
+                    Text("Локальная инженерная сборка без App Sandbox. Не импортируйте основные ключи Root или Treasury.")
+                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16)
+                    Button { localConnect = true } label: { Label("Spider Connect · локальное обновление", systemImage: "cable.connector") }
+                        .buttonStyle(.bordered).padding(16)
+                }
+            }
+            #else
+            if root.unlocked { RootConsole() } else { RootWelcome() }
+            #endif
+        }
             .tint(RootDesign.accent)
             .overlay {
-                if phase != .active {
+                if concealRoot {
                     Rectangle().fill(.background).ignoresSafeArea()
                         .overlay { Label("Spyder Root", systemImage: "lock.fill").font(.title2) }
                 }
@@ -304,7 +349,19 @@ private struct RootWelcome: View {
 
 enum RootSection: String, CaseIterable, Identifiable, Hashable {
     case overview = "Обзор", network = "Сеть", treasury = "SPD", validators = "Ноды", audit = "Журнал", connection = "Ещё"
+    #if os(macOS)
+    case spiderConnect = "Spider Connect"
+    #endif
     static let primary: [Self] = [.overview, .network, .treasury, .validators, .connection]
+    #if os(macOS)
+    static let desktop: [Self] = [.overview, .network, .treasury, .validators, .spiderConnect, .connection]
+    #endif
+    var requiresServer: Bool {
+        #if os(macOS)
+        if self == .spiderConnect { return false }
+        #endif
+        return self != .overview && self != .connection
+    }
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -314,6 +371,9 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
         case .validators: "server.rack"
         case .audit: "list.bullet.rectangle"
         case .connection: "ellipsis.circle"
+        #if os(macOS)
+        case .spiderConnect: "cable.connector"
+        #endif
         }
     }
 }
@@ -743,7 +803,7 @@ private struct RootConsole: View {
             #else
             NavigationSplitView {
                 List(selection: $selection) {
-                    ForEach(RootSection.primary) { item in
+                    ForEach(RootSection.desktop) { item in
                         NavigationLink(value: item) { Label(item.rawValue, systemImage: item.icon) }
                     }
                 }.listStyle(.sidebar).navigationTitle("Spyder Root").navigationSplitViewColumnWidth(min: 185, ideal: 215)
@@ -785,7 +845,7 @@ private struct RootConsole: View {
     }
     private func detail(_ item: RootSection) -> some View {
         VStack(spacing: 0) {
-            if !root.connected && item != .overview && item != .connection {
+            if !root.connected && item.requiresServer {
                 Button { openConnection() } label: {
                     Label(root.status == nil ? "Подключить Root" : "Нет связи · данные не актуальны", systemImage: "wifi.slash")
                         .font(.footnote.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
@@ -820,6 +880,9 @@ private struct RootConsole: View {
         case .validators: validators
         case .audit: audit
         case .connection: connection
+        #if os(macOS)
+        case .spiderConnect: SpiderConnectWorkspace()
+        #endif
         }
     }
     private var networkReady: Bool { health == .ready }

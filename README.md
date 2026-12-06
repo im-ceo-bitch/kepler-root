@@ -137,3 +137,7 @@ public testnet/Mainnet or issue any real-value assets.
 
 Local delivery checks: Python unit/model gates and Swift parser, not macOS Xcode
 build, Rust native acceptance, actual Mac installation or TestFlight delivery.
+
+## Spider Connect — USB-обновление Spyder OS (macOS)
+
+Новый раздел находится в нативной боковой панели Spyder Root. Для реальной USB-прошивки используется локальная инженерная сборка того же macOS target: запустите `Build Spider Connect.command`. Официальный TestFlight target сохраняет App Sandbox; локальный build имеет отдельный bundle ID и не заменяет официальную установку. Документация: [интеграция Spider Connect](docs/SPIDER_CONNECT_INTEGRATION_RU.md).

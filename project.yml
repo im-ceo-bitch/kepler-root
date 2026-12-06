@@ -27,6 +27,7 @@ targets:
         excludes:
           - 'Music/**'
           - 'RootMusicWorkspace.swift'
+          - 'Connect/**'
     dependencies:
       - package: BIP39MnemonicKit
     settings:
