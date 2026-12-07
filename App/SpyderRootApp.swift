@@ -734,6 +734,9 @@ private struct RootConsole: View {
     @EnvironmentObject private var root: RootStore
     @State private var selection: RootSection? = .overview
     @State private var mobileSection: RootSection = .overview
+    #if os(iOS)
+    @State private var showMobileConnect = false
+    #endif
     @State private var recipient = ""
     @State private var amount = ""
     @State private var showTreasuryImport = false
@@ -816,6 +819,11 @@ private struct RootConsole: View {
                 do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { break }
             }
         }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showMobileConnect) {
+            SpiderConnectMobileWorkspace()
+        }
+        #endif
         .sheet(isPresented: $showRootDevices) { RootDevicesSheet().environmentObject(root) }
         .sheet(isPresented: $showRootSessions) { RootSessionsSheet().environmentObject(root) }
         .sheet(isPresented: $showTreasuryImport, onDismiss: { treasuryPhrase = "" }) { treasuryImportSheet }
@@ -862,13 +870,25 @@ private struct RootConsole: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { Task { await root.refresh() } } label: { Image(systemName: "arrow.clockwise") }.disabled(blocked).help("Обновить").accessibilityLabel("Обновить")
                 Button { root.lock() } label: { Image(systemName: "lock.fill") }.help("Заблокировать").accessibilityLabel("Заблокировать")
-                #if os(iOS) && SPYDER_OS_LAB
-                Button { SpyderOSLabLauncher.present() } label: { Image(systemName: "cpu") }
-                    .disabled(blocked).help("Spyder OS Lab").accessibilityLabel("Spyder OS Lab")
+                #if os(iOS)
+                Menu {
+                    Button { mobileSection = .overview } label: { Label("Spyder Root", systemImage: "square.grid.2x2") }
+                    Button { showMobileConnect = true } label: { Label("Spider Connect", systemImage: "cable.connector") }
+                    #if SPYDER_OS_LAB
+                    Button { openOSLab() } label: { Label("Spyder OS Lab", systemImage: "cpu") }
+                    #endif
+                } label: { Image(systemName: "square.stack") }
+                    .disabled(blocked).accessibilityLabel("Переключить рабочую среду")
                 #endif
             }
         }
     }
+    #if os(iOS) && SPYDER_OS_LAB
+    private func openOSLab() {
+        guard root.unlocked, !blocked else { return }
+        if !SpyderOSLabLauncher.present() { root.error = "Не удалось открыть лабораторию. Закройте открытое окно и повторите." }
+    }
+    #endif
     private func openConnection() {
         #if os(iOS)
         mobileSection = .connection
@@ -1314,6 +1334,20 @@ private struct RootConsole: View {
                     Button("Настройки подключения") { showServerSettings = true }.buttonStyle(RootActionStyle(kind: .secondary))
                 }
             }
+            #if os(iOS)
+            RootPanel("Рабочие среды") {
+                Button { mobileSection = .overview } label: { RootMenuRow(icon: "square.grid.2x2", title: "Spyder Root", subtitle: "Управление блокчейном") }.buttonStyle(.plain).disabled(blocked)
+                Divider()
+                Button { showMobileConnect = true } label: { RootMenuRow(icon: "cable.connector", title: "Spider Connect", subtitle: "Подключение и обновление устройств") }.buttonStyle(.plain).disabled(blocked)
+                #if SPYDER_OS_LAB
+                Divider()
+                Button { openOSLab() } label: { RootMenuRow(icon: "cpu", title: "Spyder OS Lab", subtitle: "Запустить экспериментальную ОС") }.buttonStyle(.plain).disabled(blocked)
+                #else
+                Divider()
+                RootMenuRow(icon: "cpu", title: "Spyder OS Lab", subtitle: "Недоступно в сборке без Qt", chevron: false)
+                #endif
+            }
+            #endif
             RootPanel("Доступ") {
                 Button { showRootDevices = true } label: { RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Устройства", subtitle: "Управление авторизацией") }.buttonStyle(.plain).disabled(blocked)
                 Divider()

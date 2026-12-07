@@ -33,3 +33,10 @@ print('macOS sandbox source and target configuration verified.')
 # Refuse drift between the pinned, reviewed Blockchain source and Root Engine.
 from verify_engine_snapshot import check as verify_engine_snapshot
 verify_engine_snapshot()
+
+# Existing TestFlight workflow calls this before preparing signing credentials.
+# No SDK installation for Linux CI or developer-local verification.
+import os, platform, subprocess, sys
+if os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('PLATFORM') == 'both' and platform.system() == 'Darwin':
+ subprocess.run([sys.executable, str(root/'OSLab/verify.py')], cwd=root, check=True)
+ subprocess.run(['bash', str(root/'OSLab/prepare-ci.sh')], cwd=root, check=True)

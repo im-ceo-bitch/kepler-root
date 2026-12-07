@@ -11,6 +11,12 @@ PY
 commit="$(git rev-parse --verify HEAD)"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
 test -z "$(git status --porcelain --untracked-files=no)" || { echo 'Tracked build inputs differ from Git HEAD' >&2; exit 1; }
+# The protected workflow generated project.yml for the Mac tests. Generate the
+# Lab-enabled spec now; it changes only the iOS target. Never silently fallback.
+if [[ "$PLATFORM" == both || "$PLATFORM" == ios ]]; then
+  test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo '::error::OS Lab framework missing; refusing standard iOS archive'; exit 1; }
+  xcodegen generate --spec project-lab.yml
+fi
 for target in ios macos; do
   [[ "$PLATFORM" == both || "$PLATFORM" == "$target" ]] || continue
   if [[ "$target" == ios ]]; then
@@ -31,6 +37,16 @@ for target in ios macos; do
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.spyder.root
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$number"
   test "$(/usr/libexec/PlistBuddy -c 'Print :SpyderGitCommit' "$plist")" = "$commit"
+  if [[ "$target" == ios ]]; then
+    framework="$app/Frameworks/SpyderLabKit.framework/SpyderLabKit"
+    test -f "$framework" || { echo '::error::OS Lab missing from iOS archive'; exit 1; }
+    lipo -verify_arch arm64 "$framework"
+    nm -gU "$framework" > "$RUNNER_TEMP/oslab-archive-symbols.txt"
+    grep -Eq '[[:space:]]_SpyderLabPresent$' "$RUNNER_TEMP/oslab-archive-symbols.txt"
+    otool -L "$app/SpyderRoot" > "$RUNNER_TEMP/oslab-root-link.txt"
+    grep -F 'SpyderLabKit.framework/SpyderLabKit' "$RUNNER_TEMP/oslab-root-link.txt"
+    echo 'OS Lab framework embedded and linked in iOS archive.' >> "$GITHUB_STEP_SUMMARY"
+  fi
   if [[ "$target" == macos ]]; then
     lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64
     # Crucial: a fully *unsigned* Mac archive loses its sandbox during cloud export.

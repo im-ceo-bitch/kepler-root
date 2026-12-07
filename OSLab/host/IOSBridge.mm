@@ -20,6 +20,7 @@ static char *qtArgv[]={qtName,nullptr};
 }
 -(void)viewDidLoad {
  [super viewDidLoad];self.view.backgroundColor=UIColor.blackColor;
+ [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(backgrounded:) name:UIApplicationDidEnterBackgroundNotification object:nil];
  UIButton *exit=[UIButton buttonWithType:UIButtonTypeSystem];[exit setTitle:@"‹  Exit OS Lab" forState:UIControlStateNormal];[exit addTarget:self action:@selector(exitLab) forControlEvents:UIControlEventTouchUpInside];
  UILabel *label=[UILabel new];label.text=@"SIMULATION";label.textColor=UIColor.secondaryLabelColor;label.font=[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
  UIView *bar=[UIView new];bar.backgroundColor=UIColor.systemBackgroundColor;
@@ -41,6 +42,8 @@ static char *qtArgv[]={qtName,nullptr};
 -(void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];if(_runtime&&_qtView){_qtView.frame=_container.bounds;_runtime->window->resize(int(_container.bounds.size.width),int(_container.bounds.size.height));} }
 -(void)fail { _failure=[UILabel new];_failure.text=@"Qt runtime could not start. Exit and review the Lab build.";_failure.textColor=UIColor.whiteColor;_failure.numberOfLines=0;_failure.textAlignment=NSTextAlignmentCenter;_failure.frame=_container.bounds;_failure.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;[_container addSubview:_failure]; }
 -(void)exitLab { [self dismissViewControllerAnimated:YES completion:nil]; }
+-(void)backgrounded:(NSNotification *)note { self.view.hidden=YES; [self dismissViewControllerAnimated:NO completion:nil]; }
+-(void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 -(void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated];if(self.isBeingDismissed||self.presentingViewController==nil){[_qtView removeFromSuperview];_qtView=nil;_runtime.reset();} }
 @end
 extern "C" __attribute__((visibility("default"))) void SpyderLabPresent(void *parent) {
