@@ -30,12 +30,8 @@ targets:
           - 'Connect/**'
     dependencies:
       - package: BIP39MnemonicKit
-      - framework: OSLab/Generated/SpyderLabKit.framework
-        embed: true
-        codeSign: true
     settings:
       base:
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SPYDER_OS_LAB"
         INFOPLIST_FILE: Config/iOS-Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/iOS.entitlements
         TARGETED_DEVICE_FAMILY: '1,2'

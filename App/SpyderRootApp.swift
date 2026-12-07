@@ -262,6 +262,35 @@ private struct RootTechnicalText: View {
     }
 }
 
+#if os(iOS)
+// Independent engineering entry points, never receive RootStore or production keys.
+private struct RootEngineeringWorkspaces: View {
+    @State private var showMobileConnect = false
+    @MainActor private func openOSLab() {
+        #if SPYDER_OS_LAB
+        SpyderOSLabLauncher.present()
+        #endif
+    }
+    var body: some View {
+        RootPanel("Рабочие среды") {
+            Label("Spyder Root", systemImage: "network")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Button { showMobileConnect = true } label: {
+                Label("Spider Connect", systemImage: "cable.connector").frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(RootActionStyle(kind: .secondary))
+            #if SPYDER_OS_LAB
+            Button { openOSLab() } label: {
+                Label("Spyder OS Lab", systemImage: "cpu").frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(RootActionStyle())
+            Text("Изолированная лаборатория · системные функции симулируются. Используйте только тестовый Spyder ID.")
+                .font(.caption).foregroundStyle(.secondary)
+            #endif
+        }
+        .fullScreenCover(isPresented: $showMobileConnect) { SpiderConnectMobileWorkspace() }
+    }
+}
+#endif
+
 private struct RootWelcome: View {
     @EnvironmentObject private var root: RootStore
     @Environment(\.scenePhase) private var phase
@@ -334,6 +363,9 @@ private struct RootWelcome: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            #if os(iOS)
+            if generated.isEmpty && phrase.isEmpty && !root.busy { RootEngineeringWorkspaces() }
+            #endif
             Label("Ключ хранится на устройстве", systemImage: "lock.shield")
                 .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
@@ -920,6 +952,9 @@ private struct RootConsole: View {
                 }
                 Spacer(minLength: 0)
             }.padding(.horizontal, 4).padding(.bottom, 4)
+            #if os(iOS)
+            RootEngineeringWorkspaces()
+            #endif
             networkPowerPanel
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {
                 metric("Валидаторы", root.connected ? "\(liveCount) / 4" : "—", "server.rack")
@@ -1314,13 +1349,6 @@ private struct RootConsole: View {
                     Button("Настройки подключения") { showServerSettings = true }.buttonStyle(RootActionStyle(kind: .secondary))
                 }
             }
-            #if os(iOS) && SPYDER_OS_LAB
-            RootPanel("Рабочие среды") {
-                Button { SpyderOSLabLauncher.present() } label: {
-                    RootMenuRow(icon: "cpu", title: "Spyder OS Lab", subtitle: "Identity Protocol · Qt/QML · Devnet")
-                }.buttonStyle(.plain).disabled(blocked)
-            }
-            #endif
             RootPanel("Доступ") {
                 Button { showRootDevices = true } label: { RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Устройства", subtitle: "Управление авторизацией") }.buttonStyle(.plain).disabled(blocked)
                 Divider()

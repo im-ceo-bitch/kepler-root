@@ -35,6 +35,7 @@ targets:
         codeSign: true
     settings:
       base:
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SPYDER_OS_LAB"
         INFOPLIST_FILE: Config/iOS-Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/iOS.entitlements

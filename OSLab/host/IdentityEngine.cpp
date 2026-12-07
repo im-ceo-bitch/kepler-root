@@ -10,7 +10,6 @@
 #include <QByteArray>
 #include <QVariantMap>
 #include <cstring>
-#include <utility>
 extern "C" char *spyder_identity_call(const unsigned char *,size_t);
 extern "C" void spyder_identity_free(char *);
 namespace {
@@ -32,7 +31,7 @@ QJsonObject IdentityEngine::call(QJsonObject in,QString &error){
  return o.value("data").toObject();
 }
 void IdentityEngine::setError(const QString &m){stopNetwork();message_=m;emit changed();}
-void IdentityEngine::stopNetwork(){++epoch_;if(reply_){auto *r=reply_.data();reply_.clear();r->abort();r->deleteLater();}busy_=false;wipe(token_);origin_.clear();network_=QJsonObject();snapshot_=QJsonObject();evidence_=QJsonArray();evidenceBytes_=0;}
+void IdentityEngine::stopNetwork(){++epoch_;if(reply_){auto *r=reply_.data();reply_.clear();r->abort();r->deleteLater();}busy_=false;wipe(token_);origin_.clear();network_={};snapshot_={};evidence_=QJsonArray();evidenceBytes_=0;}
 bool IdentityEngine::load(QJsonObject &r){QByteArray b;QString e;if(!IdentityStorage::read(b,e)){setError(e);return false;}QJsonParseError p;r=QJsonDocument::fromJson(b,&p).object();wipe(b);if(p.error!=QJsonParseError::NoError||r.isEmpty()){setError("Invalid protected record");return false;}return true;}
 bool IdentityEngine::save(const QJsonObject &r,bool create){QByteArray b=QJsonDocument(r).toJson(QJsonDocument::Compact);QString e;bool ok=create?IdentityStorage::insert(b,e):IdentityStorage::update(b,e);wipe(b);if(!ok)setError(e);return ok;}
 bool IdentityEngine::showProfile(const QJsonObject &r){QString e;auto p=call({{"op","inspect"},{"record",r}},e);if(!e.isEmpty()){setError(e);return false;}public_=p;state_="ready";emit changed();return true;}
@@ -47,7 +46,7 @@ void IdentityEngine::enroll(const QString &entered,const QString &mode,bool rest
  message_="Local identity created. No blockchain registration yet.";showProfile(r);
 }
 void IdentityEngine::unlock(){if(state_!="locked"||busy_)return;QJsonObject r;if(!load(r))return;if(r.value("version").toInt()==1){message_="Legacy identity: enter your test recovery phrase to migrate. No financial operation is available.";showProfile(r);return;}QString e;QByteArray n(32,0);for(int i=0;i<32;i+=4){quint32 x=QRandomGenerator::system()->generate();std::memcpy(n.data()+i,&x,4);}auto c=call({{"op","challenge"},{"record",r},{"nonce",QString::fromLatin1(n.toHex())}},e);wipe(n);if(!e.isEmpty()||c.isEmpty()){setError(e.isEmpty()?"Device proof failed":e);return;}message_="Protected identity unlocked locally";showProfile(r);}
-void IdentityEngine::lock(){stopNetwork();wipe(phrase_);public_=QJsonObject();state_=initialState();message_.clear();emit changed();}
+void IdentityEngine::lock(){stopNetwork();wipe(phrase_);public_={};state_=initialState();message_.clear();emit changed();}
 void IdentityEngine::setSecurityMode(const QString &mode){if(state_!="ready"||mode==public_.value("mode").toString())return;if(busy_){if(mode!="sovereign")return;stopNetwork();}QJsonObject r;if(!load(r))return;QString e;auto n=call({{"op","switch"},{"record",r},{"mode",mode}},e);if(!e.isEmpty()){setError(e);return;}stopNetwork();if(!save(n,false))return;message_=mode=="sovereign"?"Lab network blocked. iOS hardware isolation is not available.":"Standard policy enabled. External access requires explicit action.";showProfile(n);}
 void IdentityEngine::migrate(const QString &phrase){if(state_!="ready"||busy_||!public_.value("legacy").toBool())return;QJsonObject r;if(!load(r))return;QString e;auto n=call({{"op","migrate"},{"record",r},{"phrase",phrase}},e);if(!e.isEmpty()){setError(e);return;}if(!save(n,false))return;message_="Migrated locally. Old financial anchor is not an identity registration.";showProfile(n);}
 bool IdentityEngine::begin(const QString &origin,const QString &network,const QString &token){
@@ -61,7 +60,7 @@ bool IdentityEngine::begin(const QString &origin,const QString &network,const QS
 void IdentityEngine::request(const QString &path,const QJsonObject &body,int expected,Done done){
  if(!busy_||public_.value("mode").toString()!="standard"){setError("Network policy denied");return;}
  QUrl u=origin_;u.setPath(path);QNetworkRequest req(u);req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);req.setAttribute(QNetworkRequest::CacheLoadControlAttribute,QNetworkRequest::AlwaysNetwork);req.setAttribute(QNetworkRequest::CacheSaveControlAttribute,false);req.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual);req.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);if(!token_.isEmpty())req.setRawHeader("Authorization","Bearer "+token_);req.setTransferTimeout(10000);
- QNetworkReply *r=nullptr;if(body.isEmpty())r=net_.get(req);else{req.setHeader(QNetworkRequest::ContentTypeHeader,QStringLiteral("application/json"));r=net_.post(req,QJsonDocument(body).toJson(QJsonDocument::Compact));}reply_=r;const auto ep=epoch_;
+ QNetworkReply *r=nullptr;if(body.isEmpty())r=net_.get(req);else{req.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");r=net_.post(req,QJsonDocument(body).toJson(QJsonDocument::Compact));}reply_=r;const auto ep=epoch_;
  connect(r,&QNetworkReply::downloadProgress,this,[r](qint64 got,qint64 total){if(got>24000000||total>24000000)r->abort();});
  connect(r,&QNetworkReply::finished,this,[this,r,ep,expected,done=std::move(done)](){
    if(ep!=epoch_){r->deleteLater();return;}reply_.clear();const int code=r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();auto data=r->readAll();auto err=r->error();r->deleteLater();

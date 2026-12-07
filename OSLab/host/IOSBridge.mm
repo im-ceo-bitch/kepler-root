@@ -7,9 +7,10 @@
 #include "Runtime.h"
 // Experimental UIKit/Qt bridge. No RootStore or production credentials.
 static QGuiApplication *qtApp=nullptr;
-static int qtArgc=1;
+static int qtArgc=2;
 static char qtName[]="SpyderOSLab";
-static char *qtArgv[]={qtName,nullptr};
+static char qtEffects[]="--spyder-gpu-effects";
+static char *qtArgv[]={qtName,qtEffects,nullptr};
 @interface SpyderLabController : UIViewController
 @end
 @implementation SpyderLabController {
@@ -20,6 +21,7 @@ static char *qtArgv[]={qtName,nullptr};
 }
 -(void)viewDidLoad {
  [super viewDidLoad];self.view.backgroundColor=UIColor.blackColor;
+ [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(backgrounded:) name:UIApplicationDidEnterBackgroundNotification object:nil];
  UIButton *exit=[UIButton buttonWithType:UIButtonTypeSystem];[exit setTitle:@"‹  Exit OS Lab" forState:UIControlStateNormal];[exit addTarget:self action:@selector(exitLab) forControlEvents:UIControlEventTouchUpInside];
  UILabel *label=[UILabel new];label.text=@"DEVNET LAB";label.textColor=UIColor.secondaryLabelColor;label.font=[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
  UIView *bar=[UIView new];bar.backgroundColor=UIColor.systemBackgroundColor;
@@ -31,7 +33,7 @@ static char *qtArgv[]={qtName,nullptr};
 }
 -(void)viewDidAppear:(BOOL)animated {
  [super viewDidAppear:animated];if(_runtime||_failure)return;
- if(!QCoreApplication::instance()){qtApp=new QGuiApplication(qtArgc,qtArgv);QQuickStyle::setStyle("Basic");}
+ if(!QCoreApplication::instance()){qtApp=new QGuiApplication(qtArgc,qtArgv);qtApp->setQuitOnLastWindowClosed(false);QQuickStyle::setStyle("Basic");}
  if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance())){[self fail];return;}
  _runtime=std::make_unique<Runtime>();if(!_runtime->load(true)){_runtime.reset();[self fail];return;}
  QQuickWindow *w=_runtime->window;w->setFlags(Qt::SubWindow);w->setGeometry(0,0,int(_container.bounds.size.width),int(_container.bounds.size.height));w->show();
@@ -40,8 +42,16 @@ static char *qtArgv[]={qtName,nullptr};
 }
 -(void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];if(_runtime&&_qtView){_qtView.frame=_container.bounds;_runtime->window->resize(int(_container.bounds.size.width),int(_container.bounds.size.height));} }
 -(void)fail { _failure=[UILabel new];_failure.text=@"Qt runtime could not start. Exit and review the Lab build.";_failure.textColor=UIColor.whiteColor;_failure.numberOfLines=0;_failure.textAlignment=NSTextAlignmentCenter;_failure.frame=_container.bounds;_failure.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;[_container addSubview:_failure]; }
--(void)exitLab { [self dismissViewControllerAnimated:YES completion:nil]; }
--(void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated];if(self.isBeingDismissed||self.presentingViewController==nil){[_qtView removeFromSuperview];_qtView=nil;_runtime.reset();} }
+-(void)tearDownRuntime {
+ if(_runtime){_runtime->identity.lock();if(_runtime->window)_runtime->window->hide();}
+ [_qtView removeFromSuperview];_qtView=nil;_runtime.reset();
+}
+-(void)backgrounded:(NSNotification *)notification {
+ self.view.hidden=YES;[self tearDownRuntime];[self dismissViewControllerAnimated:NO completion:nil];
+}
+-(void)exitLab { [self tearDownRuntime];[self dismissViewControllerAnimated:YES completion:nil]; }
+-(void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated];if(self.isBeingDismissed||self.presentingViewController==nil){[self tearDownRuntime];} }
+-(void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self];[self tearDownRuntime]; }
 @end
 extern "C" __attribute__((visibility("default"))) void SpyderLabPresent(void *parent) {
  UIViewController *vc=(__bridge UIViewController*)parent;if(!vc||vc.presentedViewController)return;

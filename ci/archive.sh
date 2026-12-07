@@ -11,12 +11,21 @@ PY
 commit="$(git rev-parse --verify HEAD)"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
 test -z "$(git status --porcelain --untracked-files=no)" || { echo 'Tracked build inputs differ from Git HEAD' >&2; exit 1; }
+case "${PLATFORM:-}" in ios|macos|both) ;; *) echo 'Invalid PLATFORM' >&2; exit 1;; esac
+# Always generate the correct project. Never silently archive the non-Lab iOS app.
+if [[ "$PLATFORM" == ios || "$PLATFORM" == both ]]; then
+  python3 ci/verify.py --prepare-ios
+  test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo 'Lab preparation failed; refusing standard iOS archive' >&2; exit 1; }
+  xcodegen generate --spec project-lab.yml
+else
+  xcodegen generate --spec project.yml
+fi
+test -z "$(git status --porcelain --untracked-files=no)" || { echo 'SDK preparation modified tracked inputs' >&2; exit 1; }
 for target in ios macos; do
   [[ "$PLATFORM" == both || "$PLATFORM" == "$target" ]] || continue
   if [[ "$target" == ios ]]; then
     scheme=SpyderRootIOS; destination='generic/platform=iOS'; number="$BUILD_NUMBER"
     extra=("SUPPORTS_MACCATALYST=NO")
-    test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo '::error::Run OSLab/prepare-ci.sh before archiving iOS'; exit 1; }
   else
     scheme=SpyderRootMac; destination='generic/platform=macOS'; number=$((BUILD_NUMBER + 1))
     extra=("ARCHS=x86_64 arm64" "ONLY_ACTIVE_ARCH=NO")
@@ -33,11 +42,12 @@ for target in ios macos; do
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$number"
   test "$(/usr/libexec/PlistBuddy -c 'Print :SpyderGitCommit' "$plist")" = "$commit"
   if [[ "$target" == ios ]]; then
-    framework="$app/Frameworks/SpyderLabKit.framework/SpyderLabKit"
-    test -f "$framework" || { echo '::error::OS Lab framework missing in iOS archive'; exit 1; }
-    lipo -verify_arch arm64 "$framework"
-    nm -gU "$framework" > "$RUNNER_TEMP/root-lab-exports.txt"
-    grep -Eq '[[:space:]]_SpyderLabPresent$' "$RUNNER_TEMP/root-lab-exports.txt" || { echo '::error::OS Lab native entry point missing'; exit 1; }
+    lab="$app/Frameworks/SpyderLabKit.framework/SpyderLabKit"
+    test -f "$lab" || { echo 'OS Lab missing from iOS archive' >&2; exit 1; }
+    lipo -verify_arch arm64 "$lab"
+    otool -L "$app/SpyderRoot" | grep -F '@rpath/SpyderLabKit.framework/SpyderLabKit'
+    # Static Qt must be self-contained; only Apple system dylibs may be external.
+    python3 ci/verify_lab_binary.py "$lab"
   fi
   if [[ "$target" == macos ]]; then
     lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64

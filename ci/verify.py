@@ -34,11 +34,11 @@ print('macOS sandbox source and target configuration verified.')
 from verify_engine_snapshot import check as verify_engine_snapshot
 verify_engine_snapshot()
 
-# The existing release workflow calls this file before xcodegen. Prepare the
-# genuine Qt/Rust framework on its macOS runner; never silently ship an iOS
-# build with the laboratory missing. Local/Linux source checks remain usable.
-import os, subprocess, sys
-subprocess.run([sys.executable, str(root/'OSLab/verify.py')], cwd=root, check=True)
-assert (root/'OSLab/prepare-ci.sh').is_file()
-if os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_OS') == 'macOS':
-    subprocess.run(['bash', 'OSLab/prepare-ci.sh'], cwd=root, check=True)
+# Source checks also run on Linux/unpack. Only the release archive opts into SDK preparation.
+import argparse, subprocess
+parser = argparse.ArgumentParser()
+parser.add_argument('--prepare-ios', action='store_true')
+args = parser.parse_args()
+subprocess.run(['python3', 'OSLab/verify.py'], cwd=root, check=True)
+if args.prepare_ios:
+ subprocess.run(['bash', 'OSLab/prepare-ci.sh'], cwd=root, check=True)
