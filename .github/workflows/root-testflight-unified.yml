@@ -2,10 +2,6 @@ name: Spyder Root - TestFlight iOS and macOS
 on:
   # One manual trigger always builds all supported Apple platforms.
   workflow_dispatch:
-  workflow_run:
-    workflows: ['Spyder Root - Unpack Update']
-    types: [completed]
-    branches: [main]
 permissions:
   contents: read
   actions: read
