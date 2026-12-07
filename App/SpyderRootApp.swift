@@ -1314,6 +1314,13 @@ private struct RootConsole: View {
                     Button("Настройки подключения") { showServerSettings = true }.buttonStyle(RootActionStyle(kind: .secondary))
                 }
             }
+            #if os(iOS) && SPYDER_OS_LAB
+            RootPanel("Рабочие среды") {
+                Button { SpyderOSLabLauncher.present() } label: {
+                    RootMenuRow(icon: "cpu", title: "Spyder OS Lab", subtitle: "Identity Protocol · Qt/QML · Devnet")
+                }.buttonStyle(.plain).disabled(blocked)
+            }
+            #endif
             RootPanel("Доступ") {
                 Button { showRootDevices = true } label: { RootMenuRow(icon: "laptopcomputer.and.iphone", title: "Устройства", subtitle: "Управление авторизацией") }.buttonStyle(.plain).disabled(blocked)
                 Divider()

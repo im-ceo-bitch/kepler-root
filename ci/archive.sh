@@ -16,6 +16,7 @@ for target in ios macos; do
   if [[ "$target" == ios ]]; then
     scheme=SpyderRootIOS; destination='generic/platform=iOS'; number="$BUILD_NUMBER"
     extra=("SUPPORTS_MACCATALYST=NO")
+    test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo '::error::Run OSLab/prepare-ci.sh before archiving iOS'; exit 1; }
   else
     scheme=SpyderRootMac; destination='generic/platform=macOS'; number=$((BUILD_NUMBER + 1))
     extra=("ARCHS=x86_64 arm64" "ONLY_ACTIVE_ARCH=NO")
@@ -31,6 +32,13 @@ for target in ios macos; do
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.spyder.root
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$number"
   test "$(/usr/libexec/PlistBuddy -c 'Print :SpyderGitCommit' "$plist")" = "$commit"
+  if [[ "$target" == ios ]]; then
+    framework="$app/Frameworks/SpyderLabKit.framework/SpyderLabKit"
+    test -f "$framework" || { echo '::error::OS Lab framework missing in iOS archive'; exit 1; }
+    lipo -verify_arch arm64 "$framework"
+    nm -gU "$framework" > "$RUNNER_TEMP/root-lab-exports.txt"
+    grep -Eq '[[:space:]]_SpyderLabPresent$' "$RUNNER_TEMP/root-lab-exports.txt" || { echo '::error::OS Lab native entry point missing'; exit 1; }
+  fi
   if [[ "$target" == macos ]]; then
     lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64
     # Crucial: a fully *unsigned* Mac archive loses its sandbox during cloud export.

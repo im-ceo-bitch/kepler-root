@@ -21,3 +21,5 @@ Engine/node-data/
 /OSLab/build-desktop/
 
 /OSLab/identity/target/
+
+/OSLab/identity/Cargo.lock

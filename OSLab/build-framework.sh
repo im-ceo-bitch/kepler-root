@@ -1,0 +1,43 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $(uname -s) == Darwin ]] || { echo 'macOS + Xcode required'; exit 1; }
+: "${QT_IOS_DIR:?Set QT_IOS_DIR to an installed distribution-compatible Qt 6 iOS kit}"
+[[ -x "$QT_IOS_DIR/bin/qt-cmake" ]]
+command -v cargo >/dev/null
+command -v cmake >/dev/null
+python3 OSLab/verify.py
+out="$PWD/OSLab/build-ios"
+mkdir -p "$out"
+# Explicitly remove any previously generated binary before rebuilding.
+rm -rf OSLab/Generated/SpyderLabKit.framework
+# Reconfigure in a fresh Qt tree to prevent stale architecture/plugin paths.
+rm -rf "$out/qt"
+cargo test --manifest-path OSLab/identity/Cargo.toml --target-dir "$out/rust-host"
+SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --release --target aarch64-apple-ios --manifest-path OSLab/identity/Cargo.toml --target-dir "$out/rust-ios"
+identity="$out/rust-ios/aarch64-apple-ios/release/libspyder_os_identity.a"
+lipo -verify_arch arm64 "$identity"
+args=()
+if [[ -n "${QT_HOST_PATH:-}" ]]; then args+=("-DQT_HOST_PATH=$QT_HOST_PATH"); fi
+"$QT_IOS_DIR/bin/qt-cmake" -S OSLab -B "$out/qt" -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO -DSPYDER_IDENTITY_LIBRARY="$identity" "${args[@]}"
+cmake --build "$out/qt" --config Release --target SpyderLabKit -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+framework=""
+while IFS= read -r candidate; do
+  if [[ -f "$candidate/SpyderLabKit" ]]; then
+    if [[ -n "$framework" ]]; then echo 'Ambiguous Qt framework build output' >&2; exit 1; fi
+    framework="$candidate"
+  fi
+done < <(find "$out/qt" -type d -name SpyderLabKit.framework -not -path '*/CMakeFiles/*' -prune)
+[[ -n "$framework" ]] || { echo '::error::Qt framework was not produced'; exit 1; }
+lipo -verify_arch arm64 "$framework/SpyderLabKit"
+nm -gU "$framework/SpyderLabKit" > "$out/lab-exports.txt"
+grep -Eq '[[:space:]]_SpyderLabPresent$' "$out/lab-exports.txt"
+# Qt for iOS is linked into the framework; reject external Qt dylibs rather
+# than silently publishing an app that crashes when the loader starts.
+otool -L "$framework/SpyderLabKit" > "$out/lab-dependencies.txt"
+if tail -n +2 "$out/lab-dependencies.txt" | grep -E '(@rpath/Qt|/Qt[^ /]*\.framework|/libQt[56])'; then
+  echo '::error::Unexpected dynamic Qt dependency; use an iOS static Qt kit' >&2; exit 1
+fi
+mkdir -p OSLab/Generated
+ditto "$framework" OSLab/Generated/SpyderLabKit.framework
+printf '%s\n' 'Native ARM64 Qt/Rust framework prepared for XcodeGen.'

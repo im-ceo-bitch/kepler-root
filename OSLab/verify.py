@@ -10,9 +10,14 @@ assert changed=={'shell/HomeScreen.qml','shell/LockSurface.qml','shell/Foundatio
 assert {str(f.relative_to(shared)) for f in shared.rglob('*') if f.is_file()}-set(expected)=={'components/DynamicDock.qml','components/SpyderWallpaper.qml','shell/IdentityOnboarding.qml'}
 assert 'dockHeight: 112' in (shared/'components/DynamicDock.qml').read_text()
 assert 'onDoubleClicked:win.screenAsleep=false' in (shared/'shell/FoundationMain.qml').read_text()
-assert 'SPYDER_OS_LAB' not in (root.parent/'project.yml').read_text()
+assert 'SPYDER_OS_LAB' in (root.parent/'project.yml').read_text()
+assert (root.parent/'project.yml').read_bytes()==(root.parent/'project-lab.yml').read_bytes()
+ios=(root.parent/'project.yml').read_text().split('  SpyderRootMac:',1)[0]
+mac=(root.parent/'project.yml').read_text().split('  SpyderRootMac:',1)[1]
+assert 'framework: OSLab/Generated/SpyderLabKit.framework' in ios
+assert 'SPYDER_OS_LAB' not in mac and 'SpyderLabKit.framework' not in mac
 assert 'SPYDER_OS_LAB' in (root.parent/'project-lab.yml').read_text()
-print(f'{len(actual)} upstream files verified; 5 shared adaptations + 3 additions; normal Xcode spec unchanged.')
+print(f'{len(actual)} upstream files verified; 5 shared adaptations + 3 additions; iOS Lab enabled; macOS target unchanged.')
 
 for rel in ['identity/Cargo.toml','identity/src/lib.rs','host/IdentityEngine.cpp','host/IdentityStorage.mm']:
  assert (root/rel).is_file(),rel
