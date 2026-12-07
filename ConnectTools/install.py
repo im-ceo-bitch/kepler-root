@@ -2,6 +2,7 @@
 """SPU v2 release builder and guarded Heimdall installation. No repartition."""
 import argparse, contextlib, fcntl, hashlib, json, os, pathlib, re, shutil, stat, struct, subprocess, sys, tempfile, zipfile
 import spu
+import install_guard as guard
 from spu import require, Invalid
 DOMAIN=b'SPYDER-SPU-INSTALL-V2\x00'
 PARTS={'boot':'BOOT','rootfs':'SYSTEM','recovery':'RECOVERY'}
@@ -90,12 +91,29 @@ def pack(output,private,version,build,images,pit,block_bytes):
         os.link(d/'package.spu',output)
     return dict(ok=True,manifest=m,message='Создан подписанный release SPU. Загрузочная совместимость требует аппаратного теста.')
 
+def pack_prepared(directory,private,public,version,confirmed):
+    require(confirmed==guard.ACK,'Independent recovery-path and engineering approval required')
+    d=pathlib.Path(directory);p=guard.prepared(d,check_source=True);package=d/'candidate.spu'
+    private=pathlib.Path(private);public=pathlib.Path(public)
+    require(public.is_file() and public.stat().st_size==32,'Missing trusted public key')
+    m=pack(package,private,version,p['contract']['build_identity']['build'],['boot='+str(d/'BOOT.img'),'rootfs='+str(d/'SYSTEM.img')],d/'device.pit',p['layout']['block_bytes'])['manifest']
+    with tempfile.TemporaryDirectory(prefix='spu-check-') as t:
+        require(stage(package,public,t)==m,'Signed package differs')
+    # Authorization is separate from generic SPU v2; legacy releases remain reviewable but not writable.
+    auth=guard.authorize(package,m,p,private)
+    require(guard.verify_authorization(package,m,public)==auth,'Authorization verification failed')
+    return dict(ok=True,manifest=m,release_id=release_id(m),authorization_id=auth,install_ready=True,message='Engineering SPU v2 and recovery evidence verified; hardware not verified.')
+
 def verify_any(package,key):
     with zipfile.ZipFile(package) as z:
         spu.inspect_archive(z);m=json.loads(spu.read_bounded(z,'manifest.json',65536),object_pairs_hook=spu.json_unique)
     if type(m) is dict and m.get('schema')==1:return spu.verify(package,key)
     with tempfile.TemporaryDirectory(prefix='spu-release-') as d:m=stage(package,key,d)
-    return dict(ok=True,manifest=m,release_id=release_id(m),message='Release SPU проверен. Для записи нужны Download Mode и подтверждение.')
+    j,s=guard.receipt_paths(package)
+    if not j.exists() and not s.exists():return dict(ok=True,manifest=m,release_id=release_id(m),install_ready=False,message='SPU v2 signature verified; Installation 016 authorization and backup missing. No write allowed.')
+    auth=guard.verify_authorization(package,m,key)
+    guard.available(auth)
+    return dict(ok=True,manifest=m,release_id=release_id(m),authorization_id=auth,install_ready=True,message='SPU v2 and recovery evidence verified. Download Mode and operator confirmation required.')
 
 def heimdall():
     for p in HEIMDALL:
@@ -140,32 +158,80 @@ def capture(output,log):
 
 def release_id(m):return hash_bytes(json.dumps(m,sort_keys=True,separators=(',',':')).encode())
 
-def install(package,key,log,confirmed,expected_build,expected_id,expected_key=None):
+def install(package,key,log,confirmed,expected_build,expected_id,expected_key=None,expected_authorization=None):
     require(confirmed=='SM-G960F-UNLOCKED-BACKUP','Нет подтверждения оператора')
+    require(hexhash(expected_key) and hexhash(expected_authorization),'Missing pinned key or Installation 016 authorization')
     require(pathlib.Path(package).suffix.lower()=='.spu','Для записи нужен файл .spu, не обычный ZIP')
     with exclusive(),tempfile.TemporaryDirectory(prefix='spu-install-') as t:
-        d=pathlib.Path(t); public=pathlib.Path(key).read_bytes();require(len(public)==32 and (expected_key is None or hash_bytes(public)==expected_key),'Доверенный ключ изменился'); (d/'pinned.pub').write_bytes(public);m=stage(package,d/'pinned.pub',d);require(m['build']==expected_build and release_id(m)==expected_id,'Пакет изменился после подтверждения');h=heimdall();identity=single_samsung();run([h,'detect'],log,20)
+        d=pathlib.Path(t); public=pathlib.Path(key).read_bytes();require(len(public)==32 and (expected_key is None or hash_bytes(public)==expected_key),'Доверенный ключ изменился'); (d/'pinned.pub').write_bytes(public);m=stage(package,d/'pinned.pub',d);require(m['build']==expected_build and release_id(m)==expected_id,'Пакет изменился после подтверждения');auth=guard.verify_authorization(package,m,d/'pinned.pub');require(auth==expected_authorization,'Authorization changed after confirmation');guard.available(auth);h=heimdall();identity=single_samsung();run([h,'detect'],log,20)
         p=d/'device.pit';run([h,'download-pit','--output',str(p),'--no-reboot'],log,90)
         require(p.stat().st_size<=PIT_LIMIT,'PIT слишком большой');check_pit(m,p.read_bytes());require(single_samsung()==identity,'USB-устройство изменилось')
         args=[h,'flash','--resume']
         # Only approved fixed names; no --pit, no --repartition, no bootloader/modem/userdata.
         for x in m['images']:args.extend(['--'+x['partition'],str(d/(x['role']+'.img'))])
         # No host timeout or automatic retry during a destructive write. Heimdall reboots by default.
+        transaction=guard.begin(auth,expected_id)
         run(args,log)
+        guard.returned(transaction)
     return dict(ok=True,manifest=m,message='Heimdall завершил запись и запросил перезагрузку. Проверьте фактическую загрузку Spyder OS на телефоне.')
+
+def restore(package,key,log,confirmed,expected_key):
+    require(confirmed=='SM-G960F-RESTORE-ORIGINAL-BOOT-SYSTEM' and hexhash(expected_key),'Explicit recovery confirmation required')
+    package=pathlib.Path(package);require(package.suffix.lower()=='.spu','Original SPU needed')
+    with exclusive(),tempfile.TemporaryDirectory(prefix='spu-restore-') as t:
+        d=pathlib.Path(t);public=pathlib.Path(key).read_bytes();require(len(public)==32 and hash_bytes(public)==expected_key,'Trusted key changed');(d/'pinned.pub').write_bytes(public)
+        # Validate the originally signed package; expired authorization cannot install,
+        # but may recover that same unresolved transaction.
+        m=stage(package,d/'pinned.pub',d);auth,p=guard.verify_authorization(package,m,d/'pinned.pub',for_recovery=True,return_evidence=True)
+        pending=guard.recovery_pending(auth,release_id(m))
+        backup=package.parent/'backup';records=p['backup_records']
+        require(shutil.disk_usage(d).free>=sum(records[k]['bytes'] for k in ('BOOT','SYSTEM'))+64*1024**2,'Not enough local disk for staged recovery images')
+        # Snapshot exact bytes before USB access. Recovery never rewrites RECOVERY/DTB/DTBO.
+        for name,role in [('BOOT','boot'),('SYSTEM','rootfs')]:
+            rec=records[name];source=backup/(name+'.img');dest=d/('restore-'+name+'.img');h=hashlib.sha256();n=0
+            require(source.is_file() and not source.is_symlink(),'Missing backup image')
+            with source.open('rb') as f,dest.open('xb') as out:
+                while True:
+                    b=f.read(spu.CHUNK)
+                    if not b:break
+                    n+=len(b);require(n<=rec['bytes'],'Backup size changed');h.update(b);out.write(b)
+                out.flush();os.fsync(out.fileno())
+            require(n==rec['bytes']==p['device']['partitions'][name]['bytes'] and h.hexdigest()==rec['sha256'],'Backup image mismatch')
+            check_image(role,dest)
+        # Reverify signed evidence after snapshot, preventing a changed manifest from authorizing different bytes.
+        require(guard.verify_authorization(package,m,d/'pinned.pub',for_recovery=True)==auth,'Recovery evidence changed')
+        for name in ('BOOT','SYSTEM'):
+            require(guard.file_hash(d/('restore-'+name+'.img'),records[name]['bytes'])==records[name]['sha256'],'Recovery staging changed')
+        require(guard.sha(guard.bounded(backup/'backup.json',1024**2))==p['backup_manifest_sha256'],'Recovery manifest changed')
+        h=heimdall();identity=single_samsung();run([h,'detect'],log,20);pit=d/'restore.pit';run([h,'download-pit','--output',str(pit),'--no-reboot'],log,90)
+        require(pit.stat().st_size<=PIT_LIMIT,'PIT too large');raw=pit.read_bytes();require(pf_layout(raw,p['device']['partitions'])==p['layout'],'Recovery live PIT differs');require(single_samsung()==identity,'USB device changed')
+        guard.set_status(pending,'RESTORE_STARTED_BOOT_UNVERIFIED')
+        run([h,'flash','--resume','--BOOT',str(d/'restore-BOOT.img'),'--SYSTEM',str(d/'restore-SYSTEM.img')],log)
+        guard.set_status(pending,'RESTORE_RETURNED_BOOT_UNVERIFIED')
+    return dict(ok=True,message='Heimdall returned after BOOT/SYSTEM restoration. Actual boot and recovery remain unverified.')
+
+def pf_layout(raw,sizes):return guard.pf.pit_units(raw,sizes)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);s=p.add_subparsers(dest='cmd',required=True)
     for cmd in ('verify','install'):
         a=s.add_parser(cmd);a.add_argument('package');a.add_argument('--public-key',required=True)
-        if cmd=='install':a.add_argument('--log',required=True);a.add_argument('--confirm',required=True);a.add_argument('--expected-build',required=True,type=int);a.add_argument('--expected-id',required=True);a.add_argument('--expected-key',required=True)
+        if cmd=='install':a.add_argument('--log',required=True);a.add_argument('--confirm',required=True);a.add_argument('--expected-build',required=True,type=int);a.add_argument('--expected-id',required=True);a.add_argument('--expected-key',required=True);a.add_argument('--expected-authorization',required=True)
     a=s.add_parser('capture-pit');a.add_argument('output');a.add_argument('--log',required=True)
     a=s.add_parser('pack');a.add_argument('output');a.add_argument('--private-key',required=True);a.add_argument('--version',required=True);a.add_argument('--build',type=int,required=True);a.add_argument('--image',action='append',required=True);a.add_argument('--pit',required=True);a.add_argument('--block-bytes',required=True,type=int,choices=[512,4096])
+    a=s.add_parser('pack-prepared');a.add_argument('directory');a.add_argument('--private-key',required=True);a.add_argument('--public-key',required=True);a.add_argument('--version',required=True);a.add_argument('--confirm',required=True)
+    a=s.add_parser('restore');a.add_argument('package');a.add_argument('--public-key',required=True);a.add_argument('--log',required=True);a.add_argument('--confirm',required=True);a.add_argument('--expected-key',required=True)
+    a=s.add_parser('close-transaction');a.add_argument('--release-id',required=True);a.add_argument('--result',required=True,choices=['BOOT-CHECKED','RECOVERY-CHECKED']);a.add_argument('--log',required=False)
     a=p.parse_args()
     try:
         if a.cmd=='verify':r=verify_any(a.package,a.public_key)
-        elif a.cmd=='install':r=install(a.package,a.public_key,a.log,a.confirm,a.expected_build,a.expected_id,a.expected_key)
+        elif a.cmd=='install':r=install(a.package,a.public_key,a.log,a.confirm,a.expected_build,a.expected_id,a.expected_key,a.expected_authorization)
         elif a.cmd=='capture-pit':r=capture(a.output,a.log)
+        elif a.cmd=='pack-prepared':r=pack_prepared(a.directory,a.private_key,a.public_key,a.version,a.confirm)
+        elif a.cmd=='restore':r=restore(a.package,a.public_key,a.log,a.confirm,a.expected_key)
+        elif a.cmd=='close-transaction':
+            with exclusive():guard.close(a.release_id,a.result)
+            r=dict(ok=True,message='Operator report recorded; not an automatic hardware certification.')
         else:r=pack(a.output,a.private_key,a.version,a.build,a.image,a.pit,a.block_bytes)
         print(json.dumps(r,ensure_ascii=False));return 0
     except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,subprocess.SubprocessError,KeyError,TypeError,struct.error) as e:

@@ -25,7 +25,7 @@ app="$stage/DerivedData/Build/Products/Release/SpyderRoot.app"
 [[ -d "$app" ]] || { echo 'Expected SpyderRoot.app not found'; exit 1; }
 resources="$app/Contents/Resources/SpiderConnect"
 mkdir -p "$resources"
-cp ConnectTools/{spu,install}.py "$resources/"
+cp ConnectTools/{spu,install,install_guard,contract016,prepare_install,preflight_011,recovery_backup,prepare_012}.py "$resources/"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos15.0" -O ConnectTools/CryptoMain.swift -o "$resources/spu-crypto"
 /usr/bin/python3 -E -s -B ConnectTools/tests/test_spu.py "$resources/spu.py"
 /usr/bin/python3 -E -s -B ConnectTools/tests/test_install.py "$resources/install.py"

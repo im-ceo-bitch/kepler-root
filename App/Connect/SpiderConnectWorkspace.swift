@@ -40,7 +40,7 @@ struct ConnectPackageInfo: Decodable {
     struct Image: Decodable, Identifiable { let role: String; let size: Int64; var id: String { role } }
     let version: String; let build: Int; let model: String; let codename: String; let purpose: String; let images: [Image]
 }
-struct ConnectVerification: Decodable { let ok: Bool; let message: String; let manifest: ConnectPackageInfo?; let release_id: String? }
+struct ConnectVerification: Decodable { let ok: Bool; let message: String; let manifest: ConnectPackageInfo?; let release_id: String?; let authorization_id: String?; let install_ready: Bool? }
 struct ConnectCommandResult { let status: Int32; let data: Data }
 func connectCommand(_ path: String, _ arguments: [String], timeout: Double? = nil) throws -> ConnectCommandResult {
     let process = Process(); process.executableURL = URL(fileURLWithPath: path); process.arguments = arguments
@@ -90,7 +90,7 @@ func connectUSBScan() throws -> [ConnectUSBDevice] {
     @Published var liveLog = ""
     private var activeLog: URL?
     private var activity: NSObjectProtocol?
-    var canInstall: Bool { !busy && !diagnosing && !scanning && heimdallAvailable && devices.count == 1 && verification?.ok == true && verification?.manifest?.purpose == "heimdall-install" && verification?.release_id != nil && package?.pathExtension.lowercased() == "spu" }
+    var canInstall: Bool { !busy && !diagnosing && !scanning && heimdallAvailable && devices.count == 1 && verification?.ok == true && verification?.manifest?.purpose == "heimdall-install" && verification?.release_id != nil && verification?.install_ready == true && verification?.authorization_id != nil && package?.pathExtension.lowercased() == "spu" }
     @Published var heimdallAvailable = false
     @Published var scanning = false
     @Published var diagnosing = false
@@ -178,8 +178,21 @@ func connectUSBScan() throws -> [ConnectUSBDevice] {
         }
     }
     func install() {
-        guard canInstall, let p=package, let k=key, let v=verification, let b=v.manifest?.build, let id=v.release_id else {return}
-        runUSB(["install",p.path,"--public-key",k.path,"--confirm","SM-G960F-UNLOCKED-BACKUP","--expected-build",String(b),"--expected-id",id,"--expected-key",fingerprint],isWrite:true)
+        guard canInstall, let p=package, let k=key, let v=verification, let b=v.manifest?.build, let id=v.release_id, let auth=v.authorization_id else {return}
+        runUSB(["install",p.path,"--public-key",k.path,"--confirm","SM-G960F-UNLOCKED-BACKUP","--expected-build",String(b),"--expected-id",id,"--expected-key",fingerprint,"--expected-authorization",auth],isWrite:true)
+    }
+    func restoreBackup() {
+        guard !busy, !diagnosing, !scanning, heimdallAvailable, devices.count == 1, let p=package, let k=key, p.pathExtension.lowercased() == "spu" else { return }
+        let a=NSAlert(); a.messageText="Восстановить прежние BOOT и SYSTEM?"; a.informativeText="Только для той же незавершённой инженерной сессии, на том же разблокированном SM-G960F в свежем Download Mode, с исправной батареей. Убедитесь, что выбрали исходный candidate.spu и его резервную копию. Это не восстанавливает пользовательские данные и не гарантирует загрузку."; a.addButton(withTitle:"Отмена"); a.addButton(withTitle:"Восстановить")
+        guard a.runModal() == .alertSecondButtonReturn else { return }
+        runUSB(["restore",p.path,"--public-key",k.path,"--confirm","SM-G960F-RESTORE-ORIGINAL-BOOT-SYSTEM","--expected-key",fingerprint],isWrite:true)
+    }
+    func closeTransaction() {
+        guard !busy, !diagnosing else { return }
+        let path=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/SpiderConnect/Transactions/pending.json")
+        guard let data=try? Data(contentsOf:path), let obj=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any], let id=obj["release_id"] as? String else { message="Нет незавершённой записи."; return }
+        let a=NSAlert(); a.messageText="Завершить инженерную сессию?"; a.informativeText="Подтвердите только фактически проверенную загрузку или восстановление телефона. Это не подтверждает все функции ОС и не разрешает повторную запись тем же пакетом."; a.addButton(withTitle:"Отмена"); a.addButton(withTitle:"Загрузка проверена"); a.addButton(withTitle:"Восстановление проверено")
+        let response=a.runModal(); if response == .alertSecondButtonReturn || response == .alertThirdButtonReturn { verification=nil; runUSB(["close-transaction","--release-id",id,"--result",response == .alertSecondButtonReturn ? "BOOT-CHECKED" : "RECOVERY-CHECKED"],isWrite:false) }
     }
     func capturePIT() {
         guard !busy, !diagnosing, devices.count == 1 else {return};let panel=NSSavePanel();panel.nameFieldStringValue="SM-G960F-device.pit";panel.message="Сохраните карту разделов. Телефон останется в Download Mode; перед прошивкой заново войдите в него."
@@ -209,6 +222,7 @@ func connectUSBScan() throws -> [ConnectUSBDevice] {
     @State private var consent=false
     @State private var reviewedRelease: String?
     @State private var reviewedKey = ""
+    @State private var reviewedAuthorization: String?
     private let timer=Timer.publish(every:5,on:.main,in:.common).autoconnect()
     func choose(_ key: Bool) {
         let panel=NSOpenPanel(); panel.canChooseFiles=true; panel.canChooseDirectories=false; panel.allowsMultipleSelection=false
@@ -244,15 +258,17 @@ func connectUSBScan() throws -> [ConnectUSBDevice] {
                         Text(model.message).font(.subheadline).foregroundColor(model.verification?.ok == true ? .green : .secondary).textSelection(.enabled)
                         if let m=model.verification?.manifest { VStack(alignment:.leading,spacing:5) { Text("Spyder OS \(m.version) · build \(m.build)").font(.headline); Text("\(m.model) · \(m.codename) · \(m.purpose)").font(.caption); ForEach(m.images) { i in Text("\(i.role).img — \(ByteCountFormatter.string(fromByteCount:i.size,countStyle:.file))").font(.caption) } } }
                         Button { model.verify() } label: { Text("Проверить пакет").frame(maxWidth:.infinity).padding(.vertical,4) }.buttonStyle(.borderedProminent).controlSize(.large).disabled(model.package==nil || model.key==nil || model.busy || model.diagnosing)
-                        Button { consent=false;reviewedRelease=model.verification?.release_id;reviewedKey=model.fingerprint;confirmInstall=true } label: { Label("Установить обновление",systemImage:"arrow.down.to.line").frame(maxWidth:.infinity).padding(.vertical,4) }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canInstall)
-                        Text("Только подписанный release SPU v2. Требуются разблокированный SM-G960F, свежий Download Mode, резервная копия и исправная батарея. Загрузка ОС проверяется отдельно.").font(.caption).foregroundColor(.secondary)
+                        Button { consent=false;reviewedRelease=model.verification?.release_id;reviewedKey=model.fingerprint;reviewedAuthorization=model.verification?.authorization_id;confirmInstall=true } label: { Label("Установить обновление",systemImage:"arrow.down.to.line").frame(maxWidth:.infinity).padding(.vertical,4) }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canInstall)
+                        Text("SPU v2 + Installation 016: оставьте candidate.spu, подпись, PIT и резервную копию в одной подготовленной папке. Нужны разблокированный SM-G960F, исправная батарея и проверенный путь восстановления. Загрузка проверяется отдельно.").font(.caption).foregroundColor(.secondary)
                         if !model.liveLog.isEmpty { DisclosureGroup("USB журнал") { ScrollView { Text(model.liveLog).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:180) } }
                     }
                 }
                 card { VStack(alignment:.leading,spacing:10) { HStack { Label("Диагностика",systemImage:"waveform.path.ecg").font(.headline); Spacer(); Button("Проверить USB") { model.checkHeimdall() }.disabled(model.diagnosing || model.busy); Button("Сохранить PIT…") { model.capturePIT() }.disabled(model.busy || model.diagnosing || !model.heimdallAvailable || model.devices.count != 1) }; if !model.heimdallAvailable { Text("Heimdall CLI не установлен. Установите проверенную версию для macOS, затем обновите USB-статус.").font(.caption).foregroundStyle(.orange) }; Text(model.diagnostic).font(.caption).foregroundColor(.secondary).textSelection(.enabled); DisclosureGroup("Журнал",isExpanded:$showLogs) { Text(model.log.isEmpty ? "Нет событий" : model.log.joined(separator:"\n")).font(.caption.monospaced()).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled) } } }
+                Button("Восстановить BOOT / SYSTEM…") { model.restoreBackup() }.disabled(model.busy || model.diagnosing || model.scanning || !model.heimdallAvailable || model.devices.count != 1 || model.package == nil || model.key == nil)
+                Button("Закрыть проверенную инженерную сессию…") { model.closeTransaction() }.disabled(model.busy || model.diagnosing)
                 Text("Локальная USB-операция · данные прошивки не передаются в Root API").font(.caption).foregroundColor(.secondary).frame(maxWidth:.infinity)
             }.padding(24).frame(maxWidth:760).frame(maxWidth:.infinity)
-        }.frame(minWidth: 0, minHeight: 0).sheet(isPresented:$confirmInstall) { VStack(alignment:.leading,spacing:16) { Text("Подтверждение записи прошивки").font(.title2.bold()); Text("Запись BOOT/SYSTEM может сделать телефон незагружаемым. Knox и данные могут быть затронуты. Не отключайте USB."); Toggle("На экране Download Mode указан SM-G960F, загрузчик разблокирован, есть резервная копия и проверенная аварийная прошивка, батарея исправна и заряжена. Пакет проверен на совместимость инженером.",isOn:$consent); HStack { Button("Отмена") { confirmInstall=false }; Spacer(); Button("Начать запись") { confirmInstall=false; if reviewedRelease == model.verification?.release_id && reviewedKey == model.fingerprint { model.install() } }.disabled(!consent || !model.canInstall || reviewedRelease != model.verification?.release_id || reviewedKey != model.fingerprint).buttonStyle(.borderedProminent) } }.padding(28).frame(width:520) }.onAppear { model.loadTrust(); model.refresh() }.onReceive(timer) { _ in model.refresh() }
+        }.frame(minWidth: 0, minHeight: 0).sheet(isPresented:$confirmInstall) { VStack(alignment:.leading,spacing:16) { Text("Подтверждение записи прошивки").font(.title2.bold()); Text("Запись BOOT/SYSTEM может сделать телефон незагружаемым. Knox и данные могут быть затронуты. Не отключайте USB."); Toggle("На экране Download Mode указан SM-G960F, загрузчик разблокирован, есть резервная копия и проверенная аварийная прошивка, батарея исправна и заряжена. Пакет проверен на совместимость инженером.",isOn:$consent); HStack { Button("Отмена") { confirmInstall=false }; Spacer(); Button("Начать запись") { confirmInstall=false; if reviewedRelease == model.verification?.release_id && reviewedKey == model.fingerprint && reviewedAuthorization == model.verification?.authorization_id { model.install() } }.disabled(!consent || !model.canInstall || reviewedRelease != model.verification?.release_id || reviewedKey != model.fingerprint || reviewedAuthorization != model.verification?.authorization_id).buttonStyle(.borderedProminent) } }.padding(28).frame(width:520) }.onAppear { model.loadTrust(); model.refresh() }.onReceive(timer) { _ in model.refresh() }
     }
     func card<Content:View>(@ViewBuilder content:()->Content) -> some View { content().padding(18).frame(maxWidth:.infinity,alignment:.leading).background(RoundedRectangle(cornerRadius:18).fill(Color(nsColor:.controlBackgroundColor))).overlay(RoundedRectangle(cornerRadius:18).stroke(Color.primary.opacity(0.07),lineWidth:1)) }
 }
