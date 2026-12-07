@@ -11,6 +11,7 @@ Item {
     signal transparencyRequested(bool value)
     signal backRequested()
     signal lockRequested()
+    signal identityRequested()
     property string section:""
     readonly property var deviceData:deviceApi.data || ({})
     readonly property var backlight:deviceData.brightness || ({})
@@ -27,6 +28,7 @@ Item {
         TextField { id:query; Layout.fillWidth:true; visible:root.section===""; implicitHeight:root.tokens.touch; font.pixelSize:16; placeholderText:"Search settings"; color:root.tokens.ink; placeholderTextColor:root.tokens.muted; background:Rectangle { color:root.tokens.surface; radius:root.tokens.radius } }
         ScrollView { id:scroll; Layout.fillWidth:true; Layout.fillHeight:true; clip:true; contentWidth:availableWidth
             ColumnLayout { width:scroll.availableWidth; spacing:9; opacity:pageMotion.progress; transform:Translate { x:root.tokens.reduceMotion?0:18*(1-pageMotion.progress) }
+                UI.ActionPill { Layout.fillWidth:true; visible:typeof identityLab!=="undefined" && (root.section==="" || root.section==="Security & privacy"); tokens:root.tokens; text:"Spyder ID · Security Mode"; onClicked:root.identityRequested() }
                 Repeater { model:root.section===""?Model.search(query.text):[]
                     delegate:UI.OverlayRow { required property var modelData; Layout.fillWidth:true; tokens:root.tokens; text:modelData[0]; detail:modelData[1]; iconKey:Model.iconKey(modelData[0]); onClicked:root.navigate(modelData[0]) }
                 }

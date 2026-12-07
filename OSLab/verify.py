@@ -6,10 +6,16 @@ expected=json.loads((root/'upstream-sha256.json').read_text())
 actual={str(f.relative_to(up)):hashlib.sha256(f.read_bytes()).hexdigest() for f in up.rglob('*') if f.is_file()}
 assert actual==expected
 changed={k for k,v in expected.items() if hashlib.sha256((shared/k).read_bytes()).hexdigest()!=v}
-assert changed=={'shell/HomeScreen.qml','shell/LockSurface.qml','shell/FoundationMain.qml','shell/FoundationPanel.qml'},changed
-assert {str(f.relative_to(shared)) for f in shared.rglob('*') if f.is_file()}-set(expected)=={'components/DynamicDock.qml','components/SpyderWallpaper.qml'}
+assert changed=={'shell/HomeScreen.qml','shell/LockSurface.qml','shell/FoundationMain.qml','shell/FoundationPanel.qml','shell/FoundationSettings.qml'},changed
+assert {str(f.relative_to(shared)) for f in shared.rglob('*') if f.is_file()}-set(expected)=={'components/DynamicDock.qml','components/SpyderWallpaper.qml','shell/IdentityOnboarding.qml'}
 assert 'dockHeight: 112' in (shared/'components/DynamicDock.qml').read_text()
 assert 'onDoubleClicked:win.screenAsleep=false' in (shared/'shell/FoundationMain.qml').read_text()
 assert 'SPYDER_OS_LAB' not in (root.parent/'project.yml').read_text()
 assert 'SPYDER_OS_LAB' in (root.parent/'project-lab.yml').read_text()
-print(f'{len(actual)} upstream files verified; 4 shared adaptations + 2 additions; normal Xcode spec unchanged.')
+print(f'{len(actual)} upstream files verified; 5 shared adaptations + 3 additions; normal Xcode spec unchanged.')
+
+for rel in ['identity/Cargo.toml','identity/src/lib.rs','host/IdentityEngine.cpp','host/IdentityStorage.mm']:
+ assert (root/rel).is_file(),rel
+assert 'identityLab' in (shared/'shell/FoundationMain.qml').read_text()
+assert 'SPYDER_IDENTITY_LIBRARY' in (root/'CMakeLists.txt').read_text()
+print('Identity integration source checks passed (not a compiled iOS test).')

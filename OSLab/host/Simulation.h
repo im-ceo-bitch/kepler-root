@@ -11,7 +11,7 @@ class Simulation final : public QObject {
  Q_PROPERTY(QString status READ status NOTIFY changed)
  Q_PROPERTY(QString message READ status NOTIFY changed)
  Q_PROPERTY(bool busy READ busy NOTIFY changed)
- int tick=0, brightnessValue=60, volumeValue=45; bool wifi=true, bluetooth=false;
+ int tick=0, brightnessValue=60, volumeValue=45; bool wifi=true, bluetooth=false, sovereign=false;
  QVariantMap prefs{{"dark",true},{"reduceMotion",false},{"reducedTransparency",false}};
  QTimer timer;
 public:
@@ -28,7 +28,8 @@ public:
  Q_INVOKABLE void savePreference(const QString&key,bool value){if(!prefs.contains(key))return;prefs[key]=value;emit preferencesChanged();}
  Q_INVOKABLE void brightness(int value){brightnessValue=qBound(5,value,100);emit changed();}
  Q_INVOKABLE void volume(int value){volumeValue=qBound(0,value,100);emit changed();}
- Q_INVOKABLE void toggleControl(const QString& key){if(key=="Wi-Fi")wifi=!wifi;else if(key=="Bluetooth")bluetooth=!bluetooth;else if(key=="Sound")volumeValue=volumeValue?0:45;else return;emit changed();}
+ void setSovereign(bool v){if(sovereign==v)return;sovereign=v;if(v){wifi=false;bluetooth=false;}emit changed();}
+ Q_INVOKABLE void toggleControl(const QString& key){if(sovereign&&(key=="Wi-Fi"||key=="Bluetooth"))return;if(key=="Wi-Fi")wifi=!wifi;else if(key=="Bluetooth")bluetooth=!bluetooth;else if(key=="Sound")volumeValue=volumeValue?0:45;else return;emit changed();}
  Q_INVOKABLE bool request(const QString&,const QVariantMap&){return false;}
  Q_PROPERTY(QVariantMap response READ response NOTIFY changed)
  QVariantMap response()const{return {{"ok",false},{"message","Simulation: no privileged service"}};}

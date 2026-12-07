@@ -1,3 +1,7 @@
+# ВАЖНО: Lab 002 Identity candidate
+
+Актуальные изменения, ограничения и сборка: [IDENTITY-LAB-002.ru.md](IDENTITY-LAB-002.ru.md). Нижеследующее — историческое описание Lab 001; отсутствие сетевых запросов относится к предыдущей версии, обычный Root по-прежнему не изменён.
+
 # Spyder OS Lab 001 — REVIEW ONLY
 
 Источник: `spyder-os-main 9.zip`, фактическое дерево stage из `integration/foundation-029/release.py` (024–028). `upstream/experience` — неизменённая копия всех 45 файлов staged Experience; `upstream-sha256.json` проверяет их байты. `shared/experience` — будущий общий UI: четыре изменённых файла (HomeScreen, FoundationMain, FoundationPanel, LockSurface), два новых компонента (DynamicDock, SpyderWallpaper). Остальные ресурсы, дизайн-токены, QML, JS-физика, Settings/System — без изменений. Linux-адаптер не изменялся и OS ZIP не перепаковывался.

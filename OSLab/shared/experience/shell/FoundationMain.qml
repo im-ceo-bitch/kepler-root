@@ -38,6 +38,8 @@ ApplicationWindow {
     readonly property int battery: snapshot.battery_percent === undefined || snapshot.battery_percent === null ? -1 : snapshot.battery_percent
     property date clock: new Date()
     property bool appClosing: false
+    property bool identityUIRequested: false
+    readonly property bool identityGate: typeof identityLab!=="undefined" && (win.identityUIRequested || (labEmbedded && identityLab.state!=="ready"))
     property bool splashVisible: true
     Motion.MotionDriver { id:splashMotion; onSettled:win.splashVisible=false }
     Timer { interval:220; running:win.splashVisible; repeat:false; onTriggered:splashMotion.settle(1,0,0,win.height,240,theme.reduceMotion) }
@@ -102,7 +104,7 @@ ApplicationWindow {
     }
     Item {
         id: scene; anchors.fill: parent; anchors.bottomMargin: keyboard.active ? keyboard.height : 0
-        visible: !win.lockPreview; enabled: visible
+        visible: !win.lockPreview; enabled: visible && !win.identityGate
         UI.GlassOverlay {
             id: overlay; anchors.fill: parent; anchors.bottomMargin: 48
             tokens: theme; profile: profile; effectsAvailable: !win.softwareProfile; reduceTransparency: win.reducedTransparency
@@ -129,7 +131,7 @@ ApplicationWindow {
                 sourceComponent: overlay.panel==="control" ? controlComponent : overlay.panel==="recent" ? recentComponent : sideComponent
             }
         }
-        Component { id: settingsComponent; FoundationSettings { tokens:theme; reducedTransparency:win.reducedTransparency; onTransparencyRequested:v=>win.reducedTransparency=v; onBackRequested:win.back(); onLockRequested:win.showLockPreview() } }
+        Component { id: settingsComponent; FoundationSettings { tokens:theme; reducedTransparency:win.reducedTransparency; onTransparencyRequested:v=>win.reducedTransparency=v; onBackRequested:win.back(); onLockRequested:win.showLockPreview(); onIdentityRequested:win.identityUIRequested=true } }
         Component { id: systemComponent; FoundationSystem { tokens:theme; snapshot:win.snapshot; status:monitor.status; onRefreshRequested:monitor.refresh(); onBackRequested:win.back() } }
         Component { id: controlComponent; FoundationPanel { tokens:theme; mode:"control"; entries:win.recent; snapshot:win.snapshot; onAppRequested:name=>win.openApp(name); onCloseRequested:overlay.close(); onLockRequested:win.showLockPreview(); onClearRequested:win.recent=[]; onWallpaperRequested:win.wallpaperStyle=(win.wallpaperStyle+1)%2 } }
         Component { id: recentComponent; FoundationPanel { tokens:theme; mode:"recent"; entries:win.recent; snapshot:win.snapshot; onAppRequested:name=>win.openApp(name); onCloseRequested:overlay.close(); onLockRequested:win.showLockPreview(); onClearRequested:win.recent=[]; onWallpaperRequested:win.wallpaperStyle=(win.wallpaperStyle+1)%2 } }
@@ -178,6 +180,7 @@ ApplicationWindow {
         }
     }
     Loader { anchors.fill:parent; active:win.lockPreview; sourceComponent:Shell.LockSurface { tokens:theme; preview:true; wallpaperStyle:win.wallpaperStyle; onSleepRequested:win.screenAsleep=true; batteryPercent:win.battery; clockRunning:win.active && !win.screenAsleep; onPreviewDismissRequested:win.lockPreview=false } }
+    Loader { anchors.fill:parent; z:25; active:win.identityGate; visible:active; onLoaded:if(labEmbedded && identityLab.state!=="ready")win.identityUIRequested=true; sourceComponent:Component { IdentityOnboarding { tokens:theme; onCloseRequested:win.identityUIRequested=false } } }
     InputPanel { id: keyboard; z: 10; width:parent.width; anchors.bottom:parent.bottom; visible:active && !win.lockPreview }
     Rectangle { anchors.fill:parent; z:20; color:"#000000"; visible:win.splashVisible; opacity:splashMotion.active?splashMotion.progress:1
         Column { anchors.centerIn: parent; spacing: 12

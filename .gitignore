@@ -19,3 +19,5 @@ Engine/node-data/
 /OSLab/build-ios/
 /OSLab/Generated/
 /OSLab/build-desktop/
+
+/OSLab/identity/target/
