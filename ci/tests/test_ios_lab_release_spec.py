@@ -16,5 +16,15 @@ class IOSLabReleaseSpecTests(unittest.TestCase):
   self.assertIn('xcodegen generate --spec project-lab.yml',archive)
   self.assertLess(archive.index('python3 ci/verify.py --prepare-ios'),archive.index('xcodegen generate --spec project-ios.yml'))
  def test_mac_spec_remains_unmodified(self):
-  self.assertNotIn('SPYDER_OS_LAB',(ROOT/'project.yml').read_text())
-  self.assertEqual((ROOT/'project.yml').read_text().split('  SpyderRootMac:',1)[1],(ROOT/'project-lab.yml').read_text().split('  SpyderRootMac:',1)[1])
+  mac=(ROOT/'project.yml').read_text().split('  SpyderRootMac:',1)[1]
+  self.assertNotIn('SPYDER_OS_LAB',mac)
+  self.assertNotIn('SpyderLabKit.framework',mac)
+  self.assertEqual(mac,(ROOT/'project-lab.yml').read_text().split('  SpyderRootMac:',1)[1])
+ def test_default_project_requires_native_framework(self):
+  default=(ROOT/'project.yml').read_text()
+  self.assertEqual(default,(ROOT/'project-lab.yml').read_text())
+  self.assertEqual(default.split('  SpyderRootMac:',1)[0],(ROOT/'project-ios.yml').read_text())
+  for name in ('project.yml','project-ios.yml','project-lab.yml'):
+   ios=(ROOT/name).read_text().split('  SpyderRootMac:',1)[0]
+   for token in ('SPYDER_OS_LAB','OSLab/Generated/SpyderLabKit.framework','embed: true','codeSign: true','@executable_path/Frameworks'):
+    self.assertIn(token,ios,name)

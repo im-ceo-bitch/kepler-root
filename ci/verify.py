@@ -40,12 +40,13 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--prepare-ios', action='store_true')
 args = parser.parse_args()
 subprocess.run(['python3', 'OSLab/verify.py'], cwd=root, check=True)
-# Keep the two shipping iOS targets identical; the regular Mac test spec stays independent.
+# Keep all three shipping iOS project entry points identical.
 lab_spec = (root/'project-lab.yml').read_text()
 ios_spec = (root/'project-ios.yml').read_text()
+assert (root/'project.yml').read_text() == lab_spec, 'Default Xcode spec drifted from unified Lab spec'
 assert ios_spec == lab_spec.split('  SpyderRootMac:', 1)[0], 'iOS-only spec drifted from the unified Lab spec'
 assert 'SPYDER_OS_LAB' in ios_spec and 'OSLab/Generated/SpyderLabKit.framework' in ios_spec
 assert 'embed: true' in ios_spec and 'codeSign: true' in ios_spec
-print('iOS-only and unified Lab release specifications verified.')
+print('Default, iOS-only and unified Lab release specifications verified.')
 if args.prepare_ios:
  subprocess.run(['bash', 'OSLab/prepare-ci.sh'], cwd=root, check=True)
