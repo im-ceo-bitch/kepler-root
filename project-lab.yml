@@ -1,0 +1,82 @@
+name: SpyderRoot
+options:
+  createIntermediateGroups: true
+packages:
+  BIP39MnemonicKit:
+    url: https://github.com/devdasx/bip39-mnemonic-kit.git
+    exactVersion: 2.0.1
+settings:
+  base:
+    SWIFT_VERSION: '5.10'
+    MARKETING_VERSION: '2.0'
+    CURRENT_PROJECT_VERSION: 1
+    CODE_SIGN_STYLE: Automatic
+    PRODUCT_BUNDLE_IDENTIFIER: com.spyder.root
+    PRODUCT_NAME: SpyderRoot
+    PRODUCT_MODULE_NAME: SpyderRoot
+    GENERATE_INFOPLIST_FILE: NO
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    SPYDER_ROOT_SERVER_URL: ''
+targets:
+  SpyderRootIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources:
+      - path: App
+        excludes:
+          - 'Music/**'
+          - 'RootMusicWorkspace.swift'
+          - 'Connect/**'
+    dependencies:
+      - package: BIP39MnemonicKit
+      - framework: OSLab/Generated/SpyderLabKit.framework
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SPYDER_OS_LAB"
+        INFOPLIST_FILE: Config/iOS-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/iOS.entitlements
+        TARGETED_DEVICE_FAMILY: '1,2'
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    scheme: {}
+  SpyderRootMac:
+    type: application
+    platform: macOS
+    deploymentTarget: '15.0'
+    sources:
+      - path: App
+        excludes:
+          - 'Music/**'
+          - 'RootMusicWorkspace.swift'
+    dependencies:
+      - package: BIP39MnemonicKit
+    settings:
+      base:
+        INFOPLIST_FILE: Config/macOS-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/macOS.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        ARCHS: '$(ARCHS_STANDARD)'
+    scheme:
+      testTargets: [SpyderRootMacTests]
+  SpyderRootMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: '15.0'
+    sources: [Tests]
+    dependencies:
+      - target: SpyderRootMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.spyder.root.tests
+        PRODUCT_NAME: SpyderRootTests
+        PRODUCT_MODULE_NAME: SpyderRootTests
+        GENERATE_INFOPLIST_FILE: YES
+        # This is a hosted XCTest bundle. The application target is named
+        # SpyderRootMac, but its PRODUCT_NAME is SpyderRoot (shared with iOS).
+        # XcodeGen's inferred host points at SpyderRootMac.app, which does not
+        # exist. Keep the host path aligned with the actual macOS product.
+        TEST_HOST: '$(BUILT_PRODUCTS_DIR)/SpyderRoot.app/Contents/MacOS/SpyderRoot'
+        BUNDLE_LOADER: '$(TEST_HOST)'

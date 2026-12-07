@@ -862,6 +862,10 @@ private struct RootConsole: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { Task { await root.refresh() } } label: { Image(systemName: "arrow.clockwise") }.disabled(blocked).help("Обновить").accessibilityLabel("Обновить")
                 Button { root.lock() } label: { Image(systemName: "lock.fill") }.help("Заблокировать").accessibilityLabel("Заблокировать")
+                #if os(iOS) && SPYDER_OS_LAB
+                Button { SpyderOSLabLauncher.present() } label: { Image(systemName: "cpu") }
+                    .disabled(blocked).help("Spyder OS Lab").accessibilityLabel("Spyder OS Lab")
+                #endif
             }
         }
     }

@@ -15,3 +15,7 @@ __pycache__/
 .env
 
 Engine/node-data/
+
+/OSLab/build-ios/
+/OSLab/Generated/
+/OSLab/build-desktop/
