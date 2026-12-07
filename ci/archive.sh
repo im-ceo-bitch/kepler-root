@@ -16,7 +16,11 @@ case "${PLATFORM:-}" in ios|macos|both) ;; *) echo 'Invalid PLATFORM' >&2; exit 
 if [[ "$PLATFORM" == ios || "$PLATFORM" == both ]]; then
   python3 ci/verify.py --prepare-ios
   test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo 'Lab preparation failed; refusing standard iOS archive' >&2; exit 1; }
-  xcodegen generate --spec project-lab.yml
+  if [[ "$PLATFORM" == ios ]]; then
+    xcodegen generate --spec project-ios.yml
+  else
+    xcodegen generate --spec project-lab.yml
+  fi
 else
   xcodegen generate --spec project.yml
 fi
