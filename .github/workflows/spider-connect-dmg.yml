@@ -16,18 +16,87 @@ jobs:
   dmg:
     runs-on: ${{ inputs.architecture == 'Apple-Silicon' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 35
+    env:
+      EXPECTED_ARCH: ${{ inputs.architecture == 'Apple-Silicon' && 'arm64' || 'x86_64' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Check runner architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          python3 -c 'import os, platform; assert platform.machine() == os.environ["EXPECTED_ARCH"]'
       - name: Install packaging dependency
         run: python3 -m pip install 'pyinstaller==6.16.0'
       - name: Build, test and package Spider Connect
-        run: bash ConnectDesktop/build-dmg.sh
-      - uses: actions/upload-artifact@v4
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ConnectDesktop/build-dmg.sh
+      - name: Verify DMG before upload
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          filename="Spider-Connect-${EXPECTED_ARCH}.dmg"
+          image="dist-connect/$filename"
+          test -s "$image"
+          (cd dist-connect && shasum -a 256 -c "$filename.sha256")
+          hdiutil verify "$image"
+          mount_dir="$(mktemp -d "$RUNNER_TEMP/connect-mount.XXXXXX")"
+          mounted=0
+          cleanup() {
+            if [[ "$mounted" == 1 ]]; then hdiutil detach "$mount_dir" || true; fi
+            rmdir "$mount_dir" || true
+          }
+          trap cleanup EXIT
+          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount_dir"
+          mounted=1
+          app="$mount_dir/Spider Connect.app"
+          test -x "$app/Contents/MacOS/SpiderConnect"
+          test -x "$app/Contents/Resources/Engine/connect-engine"
+          codesign --verify --deep --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/SpiderConnect")" = "$EXPECTED_ARCH"
+          test "$(lipo -archs "$app/Contents/Resources/Engine/connect-engine")" = "$EXPECTED_ARCH"
+          hdiutil detach "$mount_dir"
+          mounted=0
+          printf 'filename=%s\npath=%s\n' "$filename" "$image" >> "$GITHUB_OUTPUT"
+      - name: Upload DMG directly (no ZIP)
+        id: upload
+        uses: actions/upload-artifact@v7
         with:
-          name: Spider-Connect-DMG-${{ inputs.architecture }}
-          path: dist-connect/*
+          path: ${{ steps.image.outputs.path }}
+          archive: false
           if-no-files-found: error
           retention-days: 30
+      - name: Download uploaded DMG for verification
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.upload.outputs.artifact-id }}
+          path: ${{ runner.temp }}/connect-download-check
+          digest-mismatch: error
+      - name: Verify downloaded DMG byte for byte
+        shell: bash
+        env:
+          DMG_FILENAME: ${{ steps.image.outputs.filename }}
+          ORIGINAL_DMG: ${{ steps.image.outputs.path }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          downloaded="$RUNNER_TEMP/connect-download-check/$DMG_FILENAME"
+          test -s "$downloaded"
+          cmp "$ORIGINAL_DMG" "$downloaded"
+          hdiutil verify "$downloaded"
+          hash=$(shasum -a 256 "$downloaded" | awk '{print $1}')
+          bytes=$(stat -f%z "$downloaded")
+          {
+            echo '## Spider Connect — verified DMG'
+            printf '\nDownload: [%s](%s)\n\n' "$DMG_FILENAME" "$ARTIFACT_URL"
+            printf 'Architecture: `%s`\n\nSize: `%s bytes`\n\nSHA-256: `%s`\n\n' "$EXPECTED_ARCH" "$bytes" "$hash"
+            echo 'DMG verified, mounted read-only, code signature checked, uploaded and downloaded byte-for-byte. No ZIP extraction required.'
+          } >> "$GITHUB_STEP_SUMMARY"
