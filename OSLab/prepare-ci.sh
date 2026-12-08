@@ -12,9 +12,11 @@ revision="$(git rev-parse --verify HEAD)"
 marker="$RUNNER_TEMP/spyder-lab-prepared"
 framework="OSLab/Generated/SpyderLabKit.framework/SpyderLabKit"
 key="$revision:$version:$toolchain:${QT_IOS_DIR:-automatic}:${QT_HOST_PATH:-automatic}:$(xcodebuild -version | tr '\n' ':'):$(xcrun --sdk iphoneos --show-sdk-path)"
-if [[ -f "$marker" && -f "$framework" && "$(cat "$marker")" == "$key" ]]; then
+if [[ -f "$marker" && -f "$framework" && -f OSLab/Generated/SpyderLabKit.framework.dSYM/Contents/Resources/DWARF/SpyderLabKit && "$(cat "$marker")" == "$key" ]]; then
   xcrun lipo "$framework" -verify_arch arm64
   python3 ci/verify_lab_binary.py "$framework"
+  python3 ci/verify_ios_package.py framework OSLab/Generated/SpyderLabKit.framework
+  python3 ci/verify_ios_package.py symbols "$framework" OSLab/Generated/SpyderLabKit.framework.dSYM
   exit 0
 fi
 rm -f "$marker"

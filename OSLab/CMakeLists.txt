@@ -46,6 +46,16 @@ if(IOS)
  enable_language(OBJCXX)
  qt_add_library(SpyderLabKit SHARED MANUAL_FINALIZATION host/IOSQtEntry.cpp host/IOSBridge.mm host/Simulation.h host/Runtime.h host/IdentityEngine.cpp host/IdentityEngine.h host/IdentityStorage.mm)
  set_target_properties(SpyderLabKit PROPERTIES FRAMEWORK TRUE INSTALL_NAME_DIR "@rpath" BUILD_WITH_INSTALL_NAME_DIR TRUE MACOSX_FRAMEWORK_IDENTIFIER com.spyder.root.labkit XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER com.spyder.root.labkit XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)
+ # Set both CMake plist fields and Xcode settings: App Store Connect requires them.
+ set_target_properties(SpyderLabKit PROPERTIES
+  MACOSX_FRAMEWORK_BUNDLE_VERSION "1"
+  MACOSX_FRAMEWORK_SHORT_VERSION_STRING "1.0.0"
+  XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "1"
+  XCODE_ATTRIBUTE_MARKETING_VERSION "1.0.0"
+  XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT "dwarf-with-dsym"
+  XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS YES
+  XCODE_ATTRIBUTE_COPY_PHASE_STRIP NO
+  XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT NO)
  target_compile_options(SpyderLabKit PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
  target_link_libraries(SpyderLabKit PRIVATE "-framework UIKit" "-framework Security" "-framework LocalAuthentication" "-framework Foundation" "-framework SystemConfiguration" iconv)
  set(t SpyderLabKit)

@@ -51,7 +51,9 @@ echo "lipo $2 $3 $4" >> "$TRACE"''')
             stub(qt/'bin/qt-cmake', 'echo "qt-cmake $*" >> "$TRACE"')
             stub(tools/'cmake', '''echo "cmake $*" >> "$TRACE"
 mkdir -p OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework
-echo mock > OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework/SpyderLabKit''')
+echo mock > OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework/SpyderLabKit
+mkdir -p OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework.dSYM/Contents/Resources/DWARF
+echo mock > OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework.dSYM/Contents/Resources/DWARF/SpyderLabKit''')
             stub(tools/'nm', 'echo "000001 T _SpyderLabPresent"')
             stub(tools/'otool', 'printf "mock:\\n /usr/lib/libc++.1.dylib (compatibility version 1.0.0)\\n"')
             stub(tools/'ditto', 'cp -R "$1" "$2"')
@@ -60,6 +62,7 @@ echo mock > OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework/SpyderLab
             result = subprocess.run(['bash', str(lab/'build-framework.sh')], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout+'\n'+result.stderr)
             self.assertTrue((lab/'Generated/SpyderLabKit.framework/SpyderLabKit').is_file())
+            self.assertTrue((lab/'Generated/SpyderLabKit.framework.dSYM/Contents/Resources/DWARF/SpyderLabKit').is_file())
             log = trace.read_text()
             self.assertEqual(log.count('lipo '), 2)
             self.assertLess(log.index('libspyder_os_identity.a -verify_arch'), log.index('qt-cmake '))

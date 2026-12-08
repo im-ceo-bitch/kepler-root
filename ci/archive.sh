@@ -16,6 +16,8 @@ case "${PLATFORM:-}" in ios|macos|both) ;; *) echo 'Invalid PLATFORM' >&2; exit 
 if [[ "$PLATFORM" == ios || "$PLATFORM" == both ]]; then
   python3 ci/verify.py --prepare-ios
   test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo 'OS Lab framework missing after preparation; refusing standard iOS archive' >&2; exit 1; }
+  # Set the reserved release build on the unsigned staging copy before embedding.
+  python3 ci/verify_ios_package.py stamp OSLab/Generated/SpyderLabKit.framework --build "$BUILD_NUMBER"
   if [[ "$PLATFORM" == ios ]]; then
     xcodegen generate --spec project-ios.yml
   else
@@ -57,6 +59,10 @@ for target in ios macos; do
     otool -L "$app/SpyderRoot" | grep -F '@rpath/SpyderLabKit.framework/SpyderLabKit'
     # Static Qt must be self-contained; only Apple system dylibs may be external.
     python3 ci/verify_lab_binary.py "$lab"
+    mkdir -p "$archive/dSYMs"
+    rm -rf "$archive/dSYMs/SpyderLabKit.framework.dSYM"
+    ditto OSLab/Generated/SpyderLabKit.framework.dSYM "$archive/dSYMs/SpyderLabKit.framework.dSYM"
+    python3 ci/verify_ios_package.py archive "$archive" --build "$number"
   fi
   if [[ "$target" == macos ]]; then
     xcrun lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64

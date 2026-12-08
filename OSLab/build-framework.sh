@@ -16,7 +16,7 @@ python3 OSLab/verify.py
 out="$PWD/OSLab/build-ios"
 mkdir -p "$out"
 # Explicitly remove any previously generated binary before rebuilding.
-rm -rf OSLab/Generated/SpyderLabKit.framework
+rm -rf OSLab/Generated/SpyderLabKit.framework OSLab/Generated/SpyderLabKit.framework.dSYM
 # Reconfigure in a fresh Qt tree to prevent stale architecture/plugin paths.
 rm -rf "$out/qt"
 cargo test --manifest-path OSLab/identity/Cargo.toml --target-dir "$out/rust-host"
@@ -70,4 +70,13 @@ fi
 mkdir -p OSLab/Generated
 ditto "$framework" OSLab/Generated/SpyderLabKit.framework
 python3 ci/verify_lab_binary.py OSLab/Generated/SpyderLabKit.framework/SpyderLabKit
+# Use the SDK-produced dSYM, or generate it from the unstripped original while
+# the debug object files are still available. Never synthesize dummy symbols.
+dsym="${framework}.dSYM"
+if [[ ! -f "$dsym/Contents/Resources/DWARF/SpyderLabKit" ]]; then
+  xcrun dsymutil "$framework/SpyderLabKit" -o "$dsym"
+fi
+ditto "$dsym" OSLab/Generated/SpyderLabKit.framework.dSYM
+python3 ci/verify_ios_package.py stamp OSLab/Generated/SpyderLabKit.framework --build 1
+python3 ci/verify_ios_package.py symbols OSLab/Generated/SpyderLabKit.framework/SpyderLabKit OSLab/Generated/SpyderLabKit.framework.dSYM
 printf '%s\n' 'Native ARM64 Qt/Rust framework prepared for XcodeGen.'
