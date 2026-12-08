@@ -4,14 +4,16 @@ cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin ]]
 : "${RUNNER_TEMP:?}"
 version="${SPYDER_QT_VERSION:-6.10.2}"
+# Same Rust compiler that successfully built host and ARM64 in run 129742823409.
+toolchain="${SPYDER_RUST_TOOLCHAIN:-1.100.1}"
 # The same release job invokes verification before tests and again before archive.
 # Reuse only a framework built by this job, for this exact commit and SDK version.
 revision="$(git rev-parse --verify HEAD)"
 marker="$RUNNER_TEMP/spyder-lab-prepared"
 framework="OSLab/Generated/SpyderLabKit.framework/SpyderLabKit"
-key="$revision:$version:${SPYDER_RUST_TOOLCHAIN:-stable}:${QT_IOS_DIR:-automatic}"
+key="$revision:$version:$toolchain:${QT_IOS_DIR:-automatic}:${QT_HOST_PATH:-automatic}:$(xcodebuild -version | tr '\n' ':'):$(xcrun --sdk iphoneos --show-sdk-path)"
 if [[ -f "$marker" && -f "$framework" && "$(cat "$marker")" == "$key" ]]; then
-  lipo -verify_arch arm64 "$framework"
+  xcrun lipo "$framework" -verify_arch arm64
   python3 ci/verify_lab_binary.py "$framework"
   exit 0
 fi
@@ -21,8 +23,8 @@ command -v cmake >/dev/null || brew install cmake
 if ! command -v rustup >/dev/null; then
   brew install rustup
 fi
-rustup toolchain install "${SPYDER_RUST_TOOLCHAIN:-stable}" --profile minimal
-export RUSTUP_TOOLCHAIN="${SPYDER_RUST_TOOLCHAIN:-stable}"
+rustup toolchain install "$toolchain" --profile minimal
+export RUSTUP_TOOLCHAIN="$toolchain"
 export PATH="$HOME/.cargo/bin:$PATH"
 # Homebrew rustup may not install cargo/rustc proxy symlinks.
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"

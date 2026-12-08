@@ -25,10 +25,18 @@ async function getPage(url) {
     throw new Error('Refusing a non-Apple API pagination URL');
   }
   for (let retry = 0; retry < 4; retry++) {
-    const resp = await fetch(target, {
-      headers: { Authorization: `Bearer ${token()}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(20000),
-    });
+    let resp;
+    try {
+      resp = await fetch(target, {
+        headers: { Authorization: `Bearer ${token()}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch (error) {
+      if (retry === 3) throw new Error('App Store Connect network request failed after four attempts', { cause: error });
+      console.warn(`App Store Connect network request failed; retry ${retry + 1}/3`);
+      await new Promise(resolve => setTimeout(resolve, 1500 * (retry + 1)));
+      continue;
+    }
     if (resp.ok) return await resp.json();
     if ((resp.status === 429 || resp.status >= 500) && retry < 3) {
       await new Promise(resolve => setTimeout(resolve, 1500 * (retry + 1)));
@@ -81,7 +89,13 @@ if (process.argv.includes('--confirm-testflight')) {
     console.log(report.join(' | '));
     if (lines.every(x => x.ready) || lines.some(x => x.blocked) || Date.now() >= deadline) {
       if (summary) appendFileSync(summary, '\n### App Store Connect internal TestFlight status\n' + report.map(x => '- ' + x).join('\n') + '\n');
-      if (!lines.every(x => x.ready)) throw new Error('Uploads succeeded, but availability for both was not confirmed. Check these builds in App Store Connect; do not re-upload blindly.');
+      if (lines.some(x => x.blocked)) throw new Error('Apple reported an invalid or blocked TestFlight build. Inspect App Store Connect before retrying.');
+      if (!lines.every(x => x.ready)) {
+        const message = 'Both uploads succeeded, but Apple processing or internal beta assignment is still pending. Check App Store Connect; do not re-upload blindly.';
+        console.warn(`::warning::${message}`);
+        if (summary) appendFileSync(summary, `\n**Upload accepted; TestFlight availability not confirmed.** ${message}\n`);
+        process.exit(0);
+      }
       console.log('TESTFLIGHT AVAILABLE FOR BOTH PLATFORMS');
       process.exit(0);
     }

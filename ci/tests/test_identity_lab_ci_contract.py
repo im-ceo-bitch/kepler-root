@@ -24,7 +24,7 @@ class IdentityLabCIContract(unittest.TestCase):
         self.assertNotIn('SpyderLabKit.framework',mac)
         self.assertEqual(spec,(ROOT/'project-lab.yml').read_text())
         self.assertIn('cargo test', (ROOT/'OSLab/build-framework.sh').read_text())
-        self.assertIn('lipo -verify_arch arm64', (ROOT/'ci/archive.sh').read_text())
+        self.assertIn('xcrun lipo "$lab" -verify_arch arm64', (ROOT/'ci/archive.sh').read_text())
         self.assertIn('OS Lab framework missing', (ROOT/'ci/archive.sh').read_text())
     def test_source_verification(self):
         subprocess.run([sys.executable,str(ROOT/'OSLab/verify.py')],cwd=ROOT,check=True,capture_output=True)

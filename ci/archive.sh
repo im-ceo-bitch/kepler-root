@@ -34,8 +34,12 @@ for target in ios macos; do
     scheme=SpyderRootMac; destination='generic/platform=macOS'; number=$((BUILD_NUMBER + 1))
     extra=("ARCHS=x86_64 arm64" "ONLY_ACTIVE_ARCH=NO")
   fi
+  # Archive to a new path, retaining the native Xcode result bundle on failure.
+  archive="$RUNNER_TEMP/Root-$target.xcarchive"
+  result="$RUNNER_TEMP/Root-$target.xcresult"
+  rm -rf "$archive" "$result"
   xcodebuild -project SpyderRoot.xcodeproj -scheme "$scheme" -configuration Release \
-    -destination "$destination" -archivePath "$RUNNER_TEMP/Root-$target.xcarchive" \
+    -destination "$destination" -archivePath "$archive" -resultBundlePath "$result" \
     -derivedDataPath "$RUNNER_TEMP/Derived-$target" -jobs 2 \
     CURRENT_PROJECT_VERSION="$number" SPYDER_GIT_COMMIT="$commit" SPYDER_ROOT_SERVER_URL="${SPYDER_ROOT_SERVER_URL:-}" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 'CODE_SIGN_IDENTITY=' "${extra[@]}" archive
@@ -48,13 +52,14 @@ for target in ios macos; do
   if [[ "$target" == ios ]]; then
     lab="$app/Frameworks/SpyderLabKit.framework/SpyderLabKit"
     test -f "$lab" || { echo 'OS Lab missing from iOS archive' >&2; exit 1; }
-    lipo -verify_arch arm64 "$lab"
+    xcrun lipo "$app/SpyderRoot" -verify_arch arm64
+    xcrun lipo "$lab" -verify_arch arm64
     otool -L "$app/SpyderRoot" | grep -F '@rpath/SpyderLabKit.framework/SpyderLabKit'
     # Static Qt must be self-contained; only Apple system dylibs may be external.
     python3 ci/verify_lab_binary.py "$lab"
   fi
   if [[ "$target" == macos ]]; then
-    lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64
+    xcrun lipo "$app/Contents/MacOS/SpyderRoot" -verify_arch x86_64 arm64
     # Crucial: a fully *unsigned* Mac archive loses its sandbox during cloud export.
     # Add an ad-hoc signature with the real entitlements to the archive. Xcode's
     # App Store Connect export then replaces this with distribution signing.
