@@ -29,7 +29,7 @@ ApplicationWindow {
     property bool screenAsleep:false
     property string appRoute: ""
     property var recent: []
-    property bool lockPreview: labEmbedded && Qt.application.arguments.indexOf("--self-test") < 0
+    property bool lockPreview: labEmbedded && Qt.application.arguments.indexOf("--self-test") < 0 || releaseSmoke
     // Width is the actual logical window width, not panel pixel count.
     readonly property bool compact: width < 390
     readonly property bool lightAppearance: !theme.dark
@@ -92,6 +92,49 @@ ApplicationWindow {
         else home()
     }
     property var appLoaderItem: null
+    // Release smoke runs only in the desktop host, without credentials or real device controls.
+    readonly property bool releaseSmoke: !labEmbedded && Qt.application.arguments.indexOf("--release-smoke") >= 0
+    property bool releaseSmokePassed: false
+    property string releaseSmokeError: ""
+    property int releaseSmokeStep: 0
+    Timer { interval: 450; repeat: true; running: win.releaseSmoke && !win.splashVisible && !win.releaseSmokePassed && win.releaseSmokeError === ""
+        onTriggered: function() {
+            const names = ["side", "control", "notifications", "recent"]
+            const step = win.releaseSmokeStep
+            if (step === 0) {
+                if (!win.lockPreview || !lockLoader.item) { win.releaseSmokeError = "Lock screen did not load"; return }
+                lockLoader.item.previewDismissRequested()
+            } else if (step === 1) {
+                if (win.lockPreview) { win.releaseSmokeError = "Home did not load"; return }
+                win.openApp("settings")
+            } else if (step === 2) {
+                if (!win.appLoaderItem || win.appRoute !== "settings") { win.releaseSmokeError = "Settings did not load"; return }
+                win.appLoaderItem.navigate("Display")
+            } else if (step === 3) {
+                if (win.appLoaderItem.section !== "Display" || !win.appLoaderItem.back()) { win.releaseSmokeError = "Settings navigation failed"; return }
+                win.openApp("system")
+            } else if (step === 4) {
+                if (!win.appLoaderItem || win.appRoute !== "system") { win.releaseSmokeError = "System did not load"; return }
+                win.appLoaderItem.navigate("Processor")
+            } else if (step === 5) {
+                if (win.appLoaderItem.section !== "Processor" || !win.appLoaderItem.back()) { win.releaseSmokeError = "System navigation failed"; return }
+                win.home()
+            } else if (step >= 6 && step < 14) {
+                const name = names[Math.floor((step - 6) / 2)]
+                if (step % 2 === 0) win.panel(name, false)
+                else {
+                    if (!overlay.panelItem || !overlay.panelItem.item || overlay.panelItem.item.mode !== name) { win.releaseSmokeError = "Panel did not load: " + name; return }
+                    overlay.reset()
+                }
+            } else if (step === 14) win.identityUIRequested = true
+            else if (step === 15) {
+                if (!identityLoader.item) { win.releaseSmokeError = "Identity screen did not load"; return }
+                win.identityUIRequested = false
+                win.releaseSmokePassed = true
+            }
+            win.releaseSmokeStep++
+        }
+    }
     property bool appsSmokePassed:false
     property int smokeStep:0
     Timer { interval:350; repeat:true; running:Qt.application.arguments.indexOf("--self-test")>=0 && !win.splashVisible && win.smokeStep<6
@@ -125,7 +168,7 @@ ApplicationWindow {
                     RowLayout { anchors.fill:parent; anchors.leftMargin:win.compact?16:20; anchors.rightMargin:win.compact?16:20
                         Text { font.family:theme.fontFamily; text:Qt.formatTime(win.clock,"HH:mm"); color:theme.ink; font.pixelSize:14; font.weight:Font.DemiBold }
                         Item { Layout.fillWidth:true }
-                        UI.SpyderIsland { visible:win.appRoute===""; tokens:theme; snapshot:win.snapshot; data:deviceApi.data||({}); Layout.preferredWidth:92; Layout.preferredHeight:28; onActivated:win.openApp("system") }
+                        UI.SpyderIsland { visible:win.appRoute===""; tokens:theme; snapshot:win.snapshot; telemetry: deviceApi.data||({}); Layout.preferredWidth:92; Layout.preferredHeight:28; onActivated:win.openApp("system") }
                         Item { Layout.fillWidth:true }
                         Text { visible:typeof labSimulation!=="undefined" && labSimulation; text:theme.tr("SIMULATION"); font.family:theme.fontFamily; color:theme.muted; font.pixelSize:9 }
                         Text { text:win.battery<0?theme.tr("Battery —"):win.battery+"%"; font.family:theme.fontFamily; color:theme.ink; font.pixelSize:13 }
@@ -195,8 +238,8 @@ ApplicationWindow {
         }
 
     }
-    Loader { anchors.fill:parent; active:win.lockPreview; sourceComponent:Shell.LockSurface { tokens:theme; preview:true; wallpaperStyle:win.wallpaperStyle; onWallpaperRequested:style=>win.wallpaperStyle=style; onSleepRequested:win.screenAsleep=true; batteryPercent:win.battery; clockRunning:win.active && !win.screenAsleep; onPreviewDismissRequested:win.lockPreview=false } }
-    Loader { anchors.fill:parent; z:25; active:win.identityGate; visible:active; sourceComponent:Component { IdentityOnboarding { tokens:theme; onCloseRequested:win.identityUIRequested=false } } }
+    Loader { id:lockLoader; anchors.fill:parent; active:win.lockPreview; sourceComponent:Shell.LockSurface { tokens:theme; preview:true; wallpaperStyle:win.wallpaperStyle; onWallpaperRequested:style=>win.wallpaperStyle=style; onSleepRequested:win.screenAsleep=true; batteryPercent:win.battery; clockRunning:win.active && !win.screenAsleep; onPreviewDismissRequested:win.lockPreview=false } }
+    Loader { id:identityLoader; anchors.fill:parent; z:25; active:win.identityGate; visible:active; sourceComponent:Component { IdentityOnboarding { tokens:theme; onCloseRequested:win.identityUIRequested=false } } }
     InputPanel { id: keyboard; z: 10; width:parent.width; anchors.bottom:parent.bottom; visible:active && !win.lockPreview }
     Rectangle { anchors.fill:parent; z:20; color:"#000000"; visible:win.splashVisible; opacity:splashMotion.active?splashMotion.progress:1
         Column { anchors.centerIn: parent; spacing: 12

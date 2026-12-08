@@ -37,6 +37,7 @@ class AppleArchitectureTests(unittest.TestCase):
             def stub(path, body):
                 path.write_text('#!/bin/bash\nset -euo pipefail\n'+body+'\n')
                 path.chmod(0o755)
+            stub(lab/'smoke-qml.sh', 'echo qml-runtime-smoke >> "$TRACE"')
             stub(tools/'uname', 'echo Darwin')
             stub(tools/'rustup', 'echo "rustup $*" >> "$TRACE"')
             stub(tools/'python3', 'echo "python3 $*" >> "$TRACE"')
@@ -67,6 +68,7 @@ echo mock > OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework.dSYM/Cont
             self.assertEqual(log.count('lipo '), 2)
             self.assertLess(log.index('libspyder_os_identity.a -verify_arch'), log.index('qt-cmake '))
             self.assertIn('cargo build --release --locked', log)
+            self.assertLess(log.index('qml-runtime-smoke'), log.index('cmake --build'))
 
     def test_native_objcxx_and_platform_plugin_configured(self):
         cmake = (ROOT/'OSLab/CMakeLists.txt').read_text()

@@ -35,6 +35,6 @@ Item {
             Item { Layout.fillWidth: true }
         }
         Item { Layout.fillHeight: true }
-        UI.DynamicDock { Layout.fillWidth:true; Layout.preferredHeight:112; Layout.minimumHeight:112; Layout.maximumHeight:112; tokens:root.tokens; snapshot:root.snapshot; data:deviceApi.data || ({}) }
+        UI.DynamicDock { Layout.fillWidth:true; Layout.preferredHeight:112; Layout.minimumHeight:112; Layout.maximumHeight:112; tokens:root.tokens; snapshot:root.snapshot; telemetry: deviceApi.data || ({}) }
     }
 }

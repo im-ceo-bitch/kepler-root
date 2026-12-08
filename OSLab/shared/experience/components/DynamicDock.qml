@@ -5,7 +5,7 @@ Item {
     id: root
     required property QtObject tokens
     required property var snapshot
-    required property var data
+    required property var telemetry
     property int page: pages.currentIndex
     readonly property int dockHeight: 112
     implicitHeight: dockHeight
@@ -31,9 +31,9 @@ Item {
         }
     }
     readonly property var pageModels: [
-                {title:"System overview", values:[{n:"CPU",v:root.metric((root.data.cpu_load||{}).cpu,"%")},{n:"RAM",v:root.metric(root.snapshot.memory_used_kib==null?null:Math.round(root.snapshot.memory_used_kib/1024)," MiB")},{n:"Thermal",v:root.metric(root.snapshot.max_thermal_c,"°")},{n:"Battery",v:root.metric(root.snapshot.battery_percent,"%")}]},
-                {title:"Power & thermal",values:[{n:"Charge",v:root.metric(root.snapshot.battery_percent,"%")},{n:"Temperature",v:root.metric(root.snapshot.max_thermal_c,"°C")},{n:"State",v:((root.data.battery||[])[0]||{}).status||"—"}]},
-                {title:"Connectivity",values:[{n:"Wi-Fi",v:root.data.lab_wifi===undefined?"—":root.data.lab_wifi?"On":"Off"},{n:"Bluetooth",v:root.data.lab_bluetooth===undefined?"—":root.data.lab_bluetooth?"On":"Off"},{n:"Sound",v:root.metric(root.data.lab_volume,"%")}]}
+                {title:"System overview", values:[{n:"CPU",v:root.metric((root.telemetry.cpu_load||{}).cpu,"%")},{n:"RAM",v:root.metric(root.snapshot.memory_used_kib==null?null:Math.round(root.snapshot.memory_used_kib/1024)," MiB")},{n:"Thermal",v:root.metric(root.snapshot.max_thermal_c,"°")},{n:"Battery",v:root.metric(root.snapshot.battery_percent,"%")}]},
+                {title:"Power & thermal",values:[{n:"Charge",v:root.metric(root.snapshot.battery_percent,"%")},{n:"Temperature",v:root.metric(root.snapshot.max_thermal_c,"°C")},{n:"State",v:((root.telemetry.battery||[])[0]||{}).status||"—"}]},
+                {title:"Connectivity",values:[{n:"Wi-Fi",v:root.telemetry.lab_wifi===undefined?"—":root.telemetry.lab_wifi?"On":"Off"},{n:"Bluetooth",v:root.telemetry.lab_bluetooth===undefined?"—":root.telemetry.lab_bluetooth?"On":"Off"},{n:"Sound",v:root.metric(root.telemetry.lab_volume,"%")}]}
     ]
     function metric(v,s) { return v===undefined||v===null?"—":String(v)+s }
     PageIndicator { anchors.bottom:parent.bottom; anchors.bottomMargin:3; anchors.horizontalCenter:parent.horizontalCenter; count:pages.count; currentIndex:pages.currentIndex; interactive:false }

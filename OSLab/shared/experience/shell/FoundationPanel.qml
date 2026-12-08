@@ -15,7 +15,7 @@ Item {
     signal lockRequested()
     signal wallpaperRequested()
     readonly property bool simulation: typeof labSimulation !== "undefined" && labSimulation
-    readonly property var data: deviceApi.data || ({})
+    readonly property var telemetry: deviceApi.data || ({})
     property date clock: new Date()
     Timer { interval:15000; repeat:true; running:root.visible&&root.mode==="notifications"; onTriggered:root.clock=new Date() }
     function metric(v,u) { return v===undefined||v===null?"—":String(v)+u }
@@ -31,7 +31,7 @@ Item {
             Text { Layout.fillWidth:true; visible:root.simulation; font.family:root.tokens.fontFamily; text:root.l("Симуляция · функции Lab","Simulation · Lab functions"); color:root.tokens.muted; font.pixelSize:12; wrapMode:Text.WordWrap }
             // Shared telemetry is read from the same adapter as Pulse and System.
             GridLayout { Layout.fillWidth:true; visible:root.mode==="side"; columns:1; rowSpacing:10
-                Repeater { model:root.mode!=="side"?[]:[{n:root.l("Аккумулятор","Battery"),v:root.metric(root.snapshot.battery_percent,"%"),icon:"battery_100"},{n:root.l("Температура","Temperature"),v:root.metric(root.snapshot.max_thermal_c,"°C"),icon:"thermometer"},{n:"CPU",v:root.metric((root.data.cpu_load||{}).cpu,"%"),icon:"waveform"},{n:root.l("Оперативная память","Memory"),v:root.metric(root.snapshot.memory_used_kib==null?null:Math.round(root.snapshot.memory_used_kib/1024)," MiB"),icon:"chart_bar"},{n:root.l("Безопасность","Security"),v:typeof identityLab!=="undefined"&&identityLab.profile.mode==="sovereign"?root.l("Суверенный","Sovereign"):typeof identityLab!=="undefined"&&identityLab.state==="ready"?root.l("Стандартный","Standard"):"—",icon:"shield"}]
+                Repeater { model:root.mode!=="side"?[]:[{n:root.l("Аккумулятор","Battery"),v:root.metric(root.snapshot.battery_percent,"%"),icon:"battery_100"},{n:root.l("Температура","Temperature"),v:root.metric(root.snapshot.max_thermal_c,"°C"),icon:"thermometer"},{n:"CPU",v:root.metric((root.telemetry.cpu_load||{}).cpu,"%"),icon:"waveform"},{n:root.l("Оперативная память","Memory"),v:root.metric(root.snapshot.memory_used_kib==null?null:Math.round(root.snapshot.memory_used_kib/1024)," MiB"),icon:"chart_bar"},{n:root.l("Безопасность","Security"),v:typeof identityLab!=="undefined"&&identityLab.profile.mode==="sovereign"?root.l("Суверенный","Sovereign"):typeof identityLab!=="undefined"&&identityLab.state==="ready"?root.l("Стандартный","Standard"):"—",icon:"shield"}]
                     delegate:Rectangle { required property var modelData; Layout.fillWidth:true; implicitHeight:95; color:root.tokens.surface; radius:root.tokens.radius
                         ColumnLayout { anchors.fill:parent; anchors.margins:14; spacing:4
                             RowLayout { Layout.fillWidth:true; UI.SpyderIcon { name:modelData.icon; color:root.tokens.accent; font.pixelSize:20 } Text { Layout.fillWidth:true; text:modelData.n; font.family:root.tokens.fontFamily; font.pixelSize:13; color:root.tokens.muted; wrapMode:Text.WordWrap } }
@@ -41,7 +41,7 @@ Item {
                 }
             }
             GridLayout { Layout.fillWidth:true; visible:root.mode==="control"; columns:2; columnSpacing:10; rowSpacing:10
-                Repeater { model:root.mode!=="control"?[]:[{n:"Wi-Fi",key:"Wi-Fi",icon:"wifi",on:root.data.lab_wifi},{n:"Bluetooth",key:"Bluetooth",icon:"bluetooth",on:root.data.lab_bluetooth}]
+                Repeater { model:root.mode!=="control"?[]:[{n:"Wi-Fi",key:"Wi-Fi",icon:"wifi",on:root.telemetry.lab_wifi},{n:"Bluetooth",key:"Bluetooth",icon:"bluetooth",on:root.telemetry.lab_bluetooth}]
                     delegate:AbstractButton { required property var modelData; Layout.fillWidth:true; Layout.preferredHeight:94; enabled:root.simulation; onClicked:deviceApi.toggleControl(modelData.key); Accessible.name:modelData.n
                         background:Rectangle { radius:root.tokens.radius; color:modelData.on?root.tokens.accent:root.tokens.surface; opacity:parent.down?0.75:1 }
                         contentItem:ColumnLayout { spacing:4
@@ -51,8 +51,8 @@ Item {
                         }
                     }
                 }
-                UI.VerticalControl { Layout.fillWidth:true; Layout.preferredHeight:184; tokens:root.tokens; iconName:"sun_max"; label:root.l("Яркость","Brightness"); available:root.simulation||!!(root.data.brightness||{}).writable_mount; minimum:5; value:(root.data.brightness||{}).percent===undefined?0:(root.data.brightness||{}).percent; onChangeRequested:v=>deviceApi.brightness(v) }
-                UI.VerticalControl { Layout.fillWidth:true; Layout.preferredHeight:184; tokens:root.tokens; iconName:value===0?"speaker_slash":"speaker_2"; label:root.l("Громкость","Volume"); available:root.simulation; value:root.data.lab_volume||0; onChangeRequested:v=>deviceApi.volume(v) }
+                UI.VerticalControl { Layout.fillWidth:true; Layout.preferredHeight:184; tokens:root.tokens; iconName:"sun_max"; label:root.l("Яркость","Brightness"); available:root.simulation||!!(root.telemetry.brightness||{}).writable_mount; minimum:5; value:(root.telemetry.brightness||{}).percent===undefined?0:(root.telemetry.brightness||{}).percent; onChangeRequested:v=>deviceApi.brightness(v) }
+                UI.VerticalControl { Layout.fillWidth:true; Layout.preferredHeight:184; tokens:root.tokens; iconName:value===0?"speaker_slash":"speaker_2"; label:root.l("Громкость","Volume"); available:root.simulation; value:root.telemetry.lab_volume||0; onChangeRequested:v=>deviceApi.volume(v) }
                 Text { Layout.alignment:Qt.AlignHCenter; font.family:root.tokens.fontFamily; text:root.l("Яркость","Brightness"); color:root.tokens.muted; font.pixelSize:13 }
                 Text { Layout.alignment:Qt.AlignHCenter; font.family:root.tokens.fontFamily; text:root.l("Громкость","Volume"); color:root.tokens.muted; font.pixelSize:13 }
             }

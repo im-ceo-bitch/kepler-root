@@ -38,3 +38,26 @@ class QmlRuntimeTests(unittest.TestCase):
         self.assertIn('startupError.toUtf8()',bridge)
         self.assertIn('QFile::exists',runtime)
         self.assertNotIn('Qt runtime could not start. Exit and review the Lab build.',bridge)
+
+    def test_no_custom_item_data_property_or_telemetry_assignment(self):
+        shared = ROOT/'OSLab/shared/experience'
+        for path in shared.rglob('*.qml'):
+            text = path.read_text()
+            self.assertNotRegex(text, r'\bproperty\s+\w+\s+data\b', str(path))
+            self.assertNotRegex(text, r'\bdata:\s*deviceApi\.data', str(path))
+        for relative in ('shell/FoundationPanel.qml','components/DynamicDock.qml','components/SpyderIsland.qml'):
+            text = (shared/relative).read_text()
+            self.assertIn('property var telemetry', text)
+            self.assertNotIn('root.data', text)
+        for relative in ('shell/FoundationMain.qml','shell/HomeScreen.qml'):
+            self.assertIn('telemetry: deviceApi.data', (shared/relative).read_text())
+
+    def test_release_smoke_is_required_before_arm64_build(self):
+        script=(ROOT/'OSLab/build-framework.sh').read_text()
+        self.assertLess(script.index('bash OSLab/smoke-qml.sh'), script.index('cmake --build'))
+        smoke=(ROOT/'OSLab/smoke-qml.sh').read_text()
+        self.assertIn('SpyderLabPreview',smoke)
+        self.assertIn("check=True, timeout=45",smoke)
+        main=(ROOT/'OSLab/shared/experience/shell/FoundationMain.qml').read_text()
+        for token in ('lockLoader.item','overlay.panelItem.item','identityLoader.item','releaseSmokePassed = true'):
+            self.assertIn(token, main)
