@@ -1,0 +1,33 @@
+name: Spider Connect DMG
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Mac architecture (Intel = x86_64)
+        type: choice
+        options: [Intel, Apple-Silicon]
+        default: Intel
+permissions:
+  contents: read
+concurrency:
+  group: spider-connect-dmg-${{ inputs.architecture }}
+  cancel-in-progress: false
+jobs:
+  dmg:
+    runs-on: ${{ inputs.architecture == 'Apple-Silicon' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install packaging dependency
+        run: python3 -m pip install 'pyinstaller==6.16.0'
+      - name: Build, test and package Spider Connect
+        run: bash ConnectDesktop/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spider-Connect-DMG-${{ inputs.architecture }}
+          path: dist-connect/*
+          if-no-files-found: error
+          retention-days: 30
