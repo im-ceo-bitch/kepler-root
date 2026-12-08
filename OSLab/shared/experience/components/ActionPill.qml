@@ -5,9 +5,9 @@ AbstractButton {
     id: control
     required property QtObject tokens
     property bool prominent: false
-    implicitHeight: tokens.touch
+    implicitHeight: Math.max(tokens.touch, label.implicitHeight+20)
     implicitWidth: Math.max(100, label.implicitWidth + 36)
-    Accessible.name: text
+    Accessible.name: tokens.tr(text)
     background: Rectangle {
         radius: height / 2
         color: control.prominent ? control.tokens.ink : control.tokens.glass
@@ -15,14 +15,14 @@ AbstractButton {
         border.color: control.tokens.accent
         opacity: !control.enabled ? 0.45 : control.down ? 0.78 : 1
     }
-    contentItem: Text {
+    contentItem: Text { font.family: control.tokens.fontFamily;
         id: label
-        text: control.text
+        text: control.tokens.tr(control.text)
         color: control.prominent ? control.tokens.background : control.tokens.ink
         font.pixelSize: 15
         font.weight: Font.DemiBold
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
+        wrapMode: Text.WordWrap
     }
 }

@@ -15,21 +15,17 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         anchors.topMargin: 54
-        anchors.bottomMargin: 16
+        anchors.bottomMargin: 36
         anchors.leftMargin: root.tokens.pageMargin
         anchors.rightMargin: root.tokens.pageMargin
         spacing: 16
-        RowLayout {
-            Layout.fillWidth: true
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 3
-                Text { Layout.fillWidth: true; text: "Spyder."; color: root.tokens.ink; font.pixelSize: 40; font.weight: Font.DemiBold; elide: Text.ElideRight }
-                Text { text: "FOUNDATION 0.2"; color: root.tokens.muted; font.pixelSize: 12; font.letterSpacing: 1.4 }
+        RowLayout { Layout.fillWidth:true; spacing:12
+            Image { Layout.preferredWidth:52; Layout.preferredHeight:52; source:"../icons/spyder-brand.png"; fillMode:Image.PreserveAspectFit; smooth:true }
+            ColumnLayout { Layout.fillWidth:true; spacing:2
+                Text { text:"Spyder."; font.family:root.tokens.fontFamily; color:root.tokens.ink; font.pixelSize:32; font.weight:Font.DemiBold }
+                Text { text:"NATIVE EXPERIENCE 1.0"; font.family:root.tokens.fontFamily; color:root.tokens.muted; font.pixelSize:10; font.letterSpacing:1 }
             }
-            UI.ActionPill { tokens: root.tokens; text: "Control"; implicitWidth: 92; onClicked: root.panelRequested("control") }
         }
-        Text { text: "Applications"; color: root.tokens.ink; font.pixelSize: 19; font.weight: Font.DemiBold }
         RowLayout {
             Layout.fillWidth: true; spacing: 10
             Repeater {
@@ -38,8 +34,7 @@ Item {
             }
             Item { Layout.fillWidth: true }
         }
-        UI.ActionPill { Layout.fillWidth:true; tokens:root.tokens; text:"Menu"; onClicked:root.panelRequested("side") }
         Item { Layout.fillHeight: true }
-        UI.DynamicDock { Layout.fillWidth:true; Layout.preferredHeight:dockHeight; Layout.minimumHeight:dockHeight; Layout.maximumHeight:dockHeight; tokens:root.tokens; snapshot:root.snapshot; data:deviceApi.data || ({}) }
+        UI.DynamicDock { Layout.fillWidth:true; Layout.preferredHeight:112; Layout.minimumHeight:112; Layout.maximumHeight:112; tokens:root.tokens; snapshot:root.snapshot; data:deviceApi.data || ({}) }
     }
 }

@@ -1,6 +1,6 @@
 import QtQuick
 
-// Presentation tokens, derived from NavigationOverlayKit 0.2.0 reference.
+// Presentation tokens, derived from NavigationOverlayKit 0.1.0 reference.
 // Logical units, not calibrated iOS blur radii. Core owns production motion/effects.
 QtObject {
     readonly property int openMs: 340

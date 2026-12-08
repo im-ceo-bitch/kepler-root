@@ -5,9 +5,11 @@ up=root/'upstream/experience'; shared=root/'shared/experience'
 expected=json.loads((root/'upstream-sha256.json').read_text())
 actual={str(f.relative_to(up)):hashlib.sha256(f.read_bytes()).hexdigest() for f in up.rglob('*') if f.is_file()}
 assert actual==expected
-changed={k for k,v in expected.items() if hashlib.sha256((shared/k).read_bytes()).hexdigest()!=v}
-assert changed=={'shell/HomeScreen.qml','shell/LockSurface.qml','shell/FoundationMain.qml','shell/FoundationPanel.qml','shell/FoundationSettings.qml'},changed
-assert {str(f.relative_to(shared)) for f in shared.rglob('*') if f.is_file()}-set(expected)=={'components/DynamicDock.qml','components/SpyderWallpaper.qml','shell/IdentityOnboarding.qml'}
+assert set(expected).issubset({str(f.relative_to(shared)) for f in shared.rglob('*') if f.is_file()}), 'Upstream shared resources removed'
+shared_actual={str(f.relative_to(shared)):hashlib.sha256(f.read_bytes()).hexdigest() for f in shared.rglob('*') if f.is_file()}
+delta={k:v for k,v in shared_actual.items() if expected.get(k)!=v}
+approved=json.loads((root/'native-experience-sha256.json').read_text())
+assert delta==approved, 'Native Experience source manifest mismatch'
 assert 'dockHeight: 112' in (shared/'components/DynamicDock.qml').read_text()
 assert 'onDoubleClicked:win.screenAsleep=false' in (shared/'shell/FoundationMain.qml').read_text()
 # All iOS project entry points must ship the same native Lab. Mac targets are independent.
@@ -19,7 +21,7 @@ for token in ('SPYDER_OS_LAB', 'OSLab/Generated/SpyderLabKit.framework', 'embed:
  assert token in ios, f'Missing iOS Lab contract: {token}'
 assert 'SPYDER_OS_LAB' not in full.split('  SpyderRootMac:', 1)[1]
 assert 'SpyderLabKit.framework' not in full.split('  SpyderRootMac:', 1)[1]
-print(f'{len(actual)} upstream files verified; 5 shared adaptations + 3 additions; all iOS Xcode specs include native Lab; Mac targets independent.')
+print(f'{len(actual)} upstream files verified; {len(delta)} verified Native Experience changes/additions; all iOS Xcode specs include native Lab; Mac targets independent.')
 
 for rel in ['identity/Cargo.toml','identity/src/lib.rs','host/IdentityEngine.cpp','host/IdentityStorage.mm']:
  assert (root/rel).is_file(),rel

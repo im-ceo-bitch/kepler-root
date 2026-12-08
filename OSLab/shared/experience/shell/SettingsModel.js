@@ -15,7 +15,7 @@ case "Gestures & navigation":return [kv("Home","Swipe up"),kv("Back","Swipe from
 case "Lock screen":return [kv("Authentication","Not implemented — preview only")];
 case "Security & privacy":return [kv("Application permissions","Not implemented"),kv("Device encryption / verified boot","Not verified"),kv("Hardware control","Restricted local service")];
 case "Storage":return [kv("Root volume total",mb(s.total)),kv("Root volume used",mb(s.used)),kv("Root volume free",mb(s.free))];
-case "General management":return [kv("Clock (UTC)",value(d.utc)),kv("Keyboard","Qt virtual keyboard"),kv("Language / timezone control","Not implemented")];
+case "General management":return [kv("Clock (UTC)",value(d.utc)),kv("Keyboard","Qt virtual keyboard"),kv("Timezone control","Not implemented")];
 case "Accessibility":return [kv("Text scaling / screen reader","Not implemented")];
 case "Software update":return [kv("Build","Foundation 0.2 · graphics checkpoint"),kv("OTA","Not implemented"),kv("Recovery","External recovery procedure")];
 case "About Spyder":return [kv("OS","Spyder Foundation 0.2 (development)"),kv("Device",value(d.model)),kv("Kernel",value(d.kernel)),kv("Design layer","024"),kv("Graphics layer","026")];default:return [];}}

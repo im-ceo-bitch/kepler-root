@@ -19,11 +19,11 @@ Item {
                 required property int index
                 readonly property var pageData: root.pageModels[index]
                 ColumnLayout { anchors.fill:parent; spacing:5
-                    Text { Layout.fillWidth:true; text:pageData.title; color:root.tokens.ink; font.pixelSize:15; font.weight:Font.DemiBold }
+                    Text { font.family: root.tokens.fontFamily; Layout.fillWidth:true; text:root.tokens.tr(pageData.title); color:root.tokens.ink; font.pixelSize:15; font.weight:Font.DemiBold }
                     RowLayout { Layout.fillWidth:true; Layout.fillHeight:true; spacing:4
                         Repeater { model:pageData.values; delegate:ColumnLayout { required property var modelData; Layout.fillWidth:true; Layout.minimumWidth:0; spacing:2
-                            Text { Layout.fillWidth:true; text:modelData.v; color:root.tokens.ink; font.pixelSize:15; font.weight:Font.DemiBold; elide:Text.ElideRight }
-                            Text { Layout.fillWidth:true; text:modelData.n; color:root.tokens.muted; font.pixelSize:11; elide:Text.ElideRight }
+                            Text { font.family: root.tokens.fontFamily; Layout.fillWidth:true; text:root.tokens.tr(modelData.v); color:root.tokens.ink; font.pixelSize:15; font.weight:Font.DemiBold; elide:Text.ElideRight }
+                            Text { font.family: root.tokens.fontFamily; Layout.fillWidth:true; text:root.tokens.tr(modelData.n); color:root.tokens.muted; font.pixelSize:11; elide:Text.ElideRight }
                         } }
                     }
                 }

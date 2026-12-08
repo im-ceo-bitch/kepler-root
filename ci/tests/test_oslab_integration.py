@@ -7,7 +7,8 @@ class LabIntegrationTests(unittest.TestCase):
   for token in ['RootPanel("Рабочие среды")','Label("Spyder Root"','Label("Spider Connect"','Label("Spyder OS Lab"','openOSLab()','fullScreenCover(isPresented: $showMobileConnect)']:
    self.assertIn(token,app)
   bridge=(ROOT/'OSLab/host/IOSBridge.mm').read_text()
-  self.assertIn('Exit OS Lab',bridge)
+  self.assertIn('initWithItems:@[@"Spyder OS",@"Root"]',bridge)
+  self.assertIn('workspaceChanged:',bridge)
   self.assertIn('UIApplicationDidEnterBackgroundNotification',bridge)
  def test_release_build_does_not_fallback(self):
   verify=(ROOT/'ci/verify.py').read_text(); archive=(ROOT/'ci/archive.sh').read_text()

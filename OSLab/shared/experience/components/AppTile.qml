@@ -12,15 +12,9 @@ AbstractButton {
     background: Rectangle { radius: 20; color: root.tokens.ink; opacity: root.down ? 0.08 : 0; border.color: root.tokens.outline; border.width: root.activeFocus ? 1 : 0 }
     contentItem: ColumnLayout {
         spacing: 7
-        Image {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: Math.min(root.tokens.appIcon, Math.max(1,root.width-8))
-            Layout.preferredHeight: width
-            source: "../icons/" + (root.app.key === "settings" ? "settings" : "system") + (root.tokens.dark ? "-dark.png" : "-light.png")
-            fillMode: Image.PreserveAspectFit
-            smooth: true
-            cache: true
+        Rectangle { Layout.alignment:Qt.AlignHCenter; Layout.preferredWidth:root.tokens.appIcon; Layout.preferredHeight:root.tokens.appIcon; radius:18; color:root.app.key==="settings"?root.tokens.glass:root.tokens.accent
+            SpyderIcon { anchors.centerIn:parent; name:root.app.key==="settings"?"gear":"waveform"; font.pixelSize:38; color:root.app.key==="settings"?root.tokens.ink:"#FFFFFF" }
         }
-        Text { visible: !root.compact; Layout.fillWidth: true; text: root.app.title; color: root.tokens.ink; font.pixelSize: 14; font.weight: Font.Medium; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight }
+        Text { font.family: root.tokens.fontFamily; visible: !root.compact; Layout.fillWidth: true; text: root.tokens.tr(root.app.title); color: root.tokens.ink; font.pixelSize: 14; font.weight: Font.Medium; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight }
     }
 }

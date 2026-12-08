@@ -3,6 +3,9 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QFile>
+#include <QFontDatabase>
+#include <QGuiApplication>
+#include <QFont>
 #include <QQmlError>
 #include <QStringList>
 #include "Simulation.h"
@@ -27,6 +30,13 @@ public:
    startupError=QStringLiteral("LAB-02: FoundationMain.qml is missing from embedded resources.");
    return false;
   }
+  // Register exactly the same font resources on each target. Do not mutate the host Root UI font.
+  const QString fontRoot=QStringLiteral(":/spyderlab/SpyderLab/experience/fonts/");
+  static const int inter=QFontDatabase::addApplicationFont(fontRoot+QStringLiteral("InterVariable.ttf"));
+  static const int cupertino=QFontDatabase::addApplicationFont(fontRoot+QStringLiteral("CupertinoIcons.ttf"));
+  if(inter<0 || cupertino<0){startupError=QStringLiteral("LAB-06: typography resources could not be loaded.");return false;}
+  ctx->setContextProperty("spyderFontFamily",QFontDatabase::applicationFontFamilies(inter).value(0));
+  ctx->setContextProperty("spyderIconFamily",QFontDatabase::applicationFontFamilies(cupertino).value(0));
   engine.addImportPath(QStringLiteral("qrc:/spyderlab"));
   // Capture creation diagnostics only; never retain live Identity/seed input.
   QStringList errors;

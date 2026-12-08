@@ -54,7 +54,7 @@ mkdir -p OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework
 echo mock > OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework/SpyderLabKit
 mkdir -p OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework.dSYM/Contents/Resources/DWARF
 echo mock > OSLab/build-ios/qt/Release-iphoneos/SpyderLabKit.framework.dSYM/Contents/Resources/DWARF/SpyderLabKit''')
-            stub(tools/'nm', 'echo "000001 T _SpyderLabPresent"')
+            stub(tools/'nm', 'echo "000001 T _SpyderLabPresent"; echo "000002 T _SpyderLabPresentWithoutAnimation"')
             stub(tools/'otool', 'printf "mock:\\n /usr/lib/libc++.1.dylib (compatibility version 1.0.0)\\n"')
             stub(tools/'ditto', 'cp -R "$1" "$2"')
             env = dict(os.environ, PATH=str(tools)+os.pathsep+os.environ['PATH'], TRACE=str(trace), QT_IOS_DIR=str(qt), RUNNER_TEMP=tmp)

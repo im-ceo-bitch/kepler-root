@@ -15,6 +15,7 @@ ApplicationWindow {
     visibility: spyderDeviceFullscreen ? Window.FullScreen : Window.Windowed
     title: "Spyder OS · Foundation"
     color: theme.background
+    font.family: theme.fontFamily
     palette.window: theme.background
     palette.windowText: theme.ink
     palette.base: theme.surface
@@ -28,7 +29,7 @@ ApplicationWindow {
     property bool screenAsleep:false
     property string appRoute: ""
     property var recent: []
-    property bool lockPreview: false
+    property bool lockPreview: labEmbedded && Qt.application.arguments.indexOf("--self-test") < 0
     // Width is the actual logical window width, not panel pixel count.
     readonly property bool compact: width < 390
     readonly property bool lightAppearance: !theme.dark
@@ -39,7 +40,7 @@ ApplicationWindow {
     property date clock: new Date()
     property bool appClosing: false
     property bool identityUIRequested: false
-    readonly property bool identityGate: typeof identityLab!=="undefined" && (win.identityUIRequested || (labEmbedded && identityLab.state!=="ready"))
+    readonly property bool identityGate: typeof identityLab!=="undefined" && !win.lockPreview && win.identityUIRequested
     property bool splashVisible: true
     Motion.MotionDriver { id:splashMotion; onSettled:win.splashVisible=false }
     Timer { interval:220; running:win.splashVisible; repeat:false; onTriggered:splashMotion.settle(1,0,0,win.height,240,theme.reduceMotion) }
@@ -47,6 +48,7 @@ ApplicationWindow {
     onSamplingModeChanged:monitor.setMode(samplingMode)
     property bool preferencesReady:false
     Component.onCompleted: {
+        if (deviceApi.language !== undefined) theme.language=deviceApi.language
         theme.dark=Qt.application.arguments.indexOf("--self-test-light") < 0 && deviceApi.preferences.dark
         theme.reduceMotion=deviceApi.preferences.reduceMotion
         win.reducedTransparency=deviceApi.preferences.reducedTransparency
@@ -55,6 +57,7 @@ ApplicationWindow {
     }
     onReducedTransparencyChanged:if(preferencesReady)deviceApi.savePreference("reducedTransparency",reducedTransparency)
     Design.Tokens { id: theme
+        onLanguageChanged:if(win.preferencesReady && typeof deviceApi.setLanguage === "function")deviceApi.setLanguage(language)
         onDarkChanged:if(win.preferencesReady)deviceApi.savePreference("dark",dark)
         onReduceMotionChanged:if(win.preferencesReady)deviceApi.savePreference("reduceMotion",reduceMotion)
     }
@@ -74,7 +77,7 @@ ApplicationWindow {
         if (appRoute !== "") { appClosing=true; appMotion.settle(appMotion.progress,0,0,width,260,theme.reduceMotion) }
     }
     function panel(name, interactive) {
-        if (lockPreview || ["control","recent","side"].indexOf(name)<0) return
+        if (lockPreview || ["control","recent","side","notifications"].indexOf(name)<0) return
         dismissKeyboard(); if (overlay.active && overlay.panel!==name) overlay.reset()
         overlay.open(name,name==="side"?"left":"top",interactive)
     }
@@ -106,7 +109,7 @@ ApplicationWindow {
         id: scene; anchors.fill: parent; anchors.bottomMargin: keyboard.active ? keyboard.height : 0
         visible: !win.lockPreview; enabled: visible && !win.identityGate
         UI.GlassOverlay {
-            id: overlay; anchors.fill: parent; anchors.bottomMargin: 48
+            id: overlay; anchors.fill: parent
             tokens: theme; profile: profile; effectsAvailable: !win.softwareProfile; reduceTransparency: win.reducedTransparency
             baseContent: Item {
                 HomeScreen { anchors.fill: parent; tokens: theme; snapshot: win.snapshot; wallpaperStyle:win.wallpaperStyle; onSleepRequested: { win.showLockPreview(); win.screenAsleep=true }
@@ -120,29 +123,37 @@ ApplicationWindow {
                 }
                 Rectangle { anchors.top:parent.top; width:parent.width; height:42; color:theme.background
                     RowLayout { anchors.fill:parent; anchors.leftMargin:win.compact?16:20; anchors.rightMargin:win.compact?16:20
-                        Text { text:Qt.formatTime(win.clock,"HH:mm"); color:theme.ink; font.pixelSize:14; font.weight:Font.DemiBold }
+                        Text { font.family:theme.fontFamily; text:Qt.formatTime(win.clock,"HH:mm"); color:theme.ink; font.pixelSize:14; font.weight:Font.DemiBold }
                         Item { Layout.fillWidth:true }
-                        Text { visible:typeof labSimulation!=="undefined" && labSimulation; text:"SIMULATION"; color:theme.muted; font.pixelSize:10 }
-                        Text { text:win.battery<0?"Battery —":win.battery+"%"; color:theme.ink; font.pixelSize:13 }
+                        UI.SpyderIsland { visible:win.appRoute===""; tokens:theme; snapshot:win.snapshot; data:deviceApi.data||({}); Layout.preferredWidth:92; Layout.preferredHeight:28; onActivated:win.openApp("system") }
+                        Item { Layout.fillWidth:true }
+                        Text { visible:typeof labSimulation!=="undefined" && labSimulation; text:theme.tr("SIMULATION"); font.family:theme.fontFamily; color:theme.muted; font.pixelSize:9 }
+                        Text { text:win.battery<0?theme.tr("Battery —"):win.battery+"%"; font.family:theme.fontFamily; color:theme.ink; font.pixelSize:13 }
                     }
-                    TapHandler { onTapped:win.panel("control",false) }
+                    
                 }
             }
             panelContent: Loader {
-                sourceComponent: overlay.panel==="control" ? controlComponent : overlay.panel==="recent" ? recentComponent : sideComponent
+                sourceComponent: overlay.panel==="control" ? controlComponent : overlay.panel==="recent" ? recentComponent : overlay.panel==="notifications" ? notificationComponent : sideComponent
             }
         }
         Component { id: settingsComponent; FoundationSettings { tokens:theme; reducedTransparency:win.reducedTransparency; onTransparencyRequested:v=>win.reducedTransparency=v; onBackRequested:win.back(); onLockRequested:win.showLockPreview(); onIdentityRequested:win.identityUIRequested=true } }
         Component { id: systemComponent; FoundationSystem { tokens:theme; snapshot:win.snapshot; status:monitor.status; onRefreshRequested:monitor.refresh(); onBackRequested:win.back() } }
         Component { id: controlComponent; FoundationPanel { tokens:theme; mode:"control"; entries:win.recent; snapshot:win.snapshot; onAppRequested:name=>win.openApp(name); onCloseRequested:overlay.close(); onLockRequested:win.showLockPreview(); onClearRequested:win.recent=[]; onWallpaperRequested:win.wallpaperStyle=(win.wallpaperStyle+1)%2 } }
-        Component { id: recentComponent; FoundationPanel { tokens:theme; mode:"recent"; entries:win.recent; snapshot:win.snapshot; onAppRequested:name=>win.openApp(name); onCloseRequested:overlay.close(); onLockRequested:win.showLockPreview(); onClearRequested:win.recent=[]; onWallpaperRequested:win.wallpaperStyle=(win.wallpaperStyle+1)%2 } }
+        Component { id: recentComponent; FoundationPanel { tokens:theme; mode:"recent"; entries:win.recent; snapshot:win.snapshot; onRemoveRequested: name=>{win.recent=win.recent.filter(x=>x!==name)}
+                     onAppRequested:name=>win.openApp(name); onCloseRequested:overlay.close(); onLockRequested:win.showLockPreview(); onClearRequested:win.recent=[]; onWallpaperRequested:win.wallpaperStyle=(win.wallpaperStyle+1)%2 } }
         Component { id: sideComponent; FoundationPanel { tokens:theme; mode:"side"; entries:win.recent; snapshot:win.snapshot; onAppRequested:name=>win.openApp(name); onCloseRequested:overlay.close(); onLockRequested:win.showLockPreview(); onClearRequested:win.recent=[]; onWallpaperRequested:win.wallpaperStyle=(win.wallpaperStyle+1)%2 } }
-        // Top edge owns only the status-bar zone; scrollable application content is untouched.
-        Item { anchors.top:parent.top; width:parent.width; height:42; enabled:(!overlay.active || topDrag.active) && !keyboard.active
-            DragHandler { id:topDrag; target:null; xAxis.enabled:false; yAxis.enabled:true
-                onActiveChanged: if(active) win.panel("control",true); else if(overlay.dragging) overlay.endDrag(centroid.velocity.y)
-                onActiveTranslationChanged: if(active) overlay.drag(activeTranslation.y)
-                onCanceled: overlay.cancelDrag()
+        Component { id: notificationComponent; FoundationPanel { tokens:theme; mode:"notifications"; entries:win.recent; snapshot:win.snapshot; onCloseRequested:overlay.close() } }
+        // Top-left is notifications, top-right is Control Center. Independent of side/back gesture.
+        Repeater { model:["notifications","control"]
+            delegate:Item { required property string modelData; required property int index
+                x:index*scene.width/2; y:0; width:scene.width/2; height:42
+                enabled:(!overlay.active || topDrag.active) && !keyboard.active
+                DragHandler { id:topDrag; target:null; xAxis.enabled:false; yAxis.enabled:true
+                    onActiveChanged: if(active) win.panel(modelData,true); else if(overlay.dragging) overlay.endDrag(centroid.velocity.y)
+                    onActiveTranslationChanged: if(active) overlay.drag(Math.max(0,activeTranslation.y))
+                    onCanceled: overlay.cancelDrag()
+                }
             }
         }
         // Side gesture restricted to the edge. On home it opens the approved overlay;
@@ -163,30 +174,34 @@ ApplicationWindow {
                 onCanceled: function() { if(nestedGesture) {nestedGesture=false;return} if(appGesture && win.appRoute!==""){win.appClosing=false;appMotion.settle(appMotion.progress,1,0,win.width,260,theme.reduceMotion)} else overlay.cancelDrag() }
             }
         }
-        Rectangle {
-            id: navBar; anchors.bottom:parent.bottom; width:parent.width; height:48; color:theme.background
-            RowLayout { anchors.fill:parent; anchors.leftMargin:14; anchors.rightMargin:14
-                UI.ActionPill { tokens:theme; text:"‹"; implicitWidth:48; onClicked:win.back() }
-                Item { Layout.fillWidth:true; Layout.fillHeight:true
-                    Rectangle { width:Math.min(110,parent.width*0.75); height:4; radius:2; color:theme.ink; anchors.centerIn:parent }
-                    TapHandler { onTapped:win.home() }
-                    DragHandler { id:homeDrag; target:null; xAxis.enabled:false; yAxis.enabled:true; property double started:0; property real delta:0
-                        onActiveChanged: { if(active){started=Date.now();delta=0} else {const action=Nav.bottomAction(delta,-centroid.velocity.y,Date.now()-started,win.height);if(action==="recent") win.panel("recent",false);else if(action==="home")win.home()} }
-                        onActiveTranslationChanged: if(active) delta=-activeTranslation.y
-                        onCanceled: delta=0
-                    }
+        // Transparent gesture target; no reserved bottom bar or Back/Recent buttons.
+        Item {
+            id:gestureBar; anchors.bottom:parent.bottom; anchors.horizontalCenter:parent.horizontalCenter
+            width:Math.min(parent.width,240); height:42; z:5; anchors.bottomMargin:labEmbedded?20:0; enabled:!keyboard.active
+            Rectangle { width:110; height:4; radius:2; color:theme.ink; anchors.horizontalCenter:parent.horizontalCenter; anchors.bottom:parent.bottom; anchors.bottomMargin:8; opacity:0.8 }
+            DragHandler { id:homeDrag; target:null
+                property double started:0
+                property real dy:0
+                property real dx:0
+                onActiveChanged: {
+                    if(active){started=Date.now();dy=0;dx=0}
+                    else if(Math.abs(dx)>60 && Math.abs(dx)>Math.abs(dy)*1.4) {
+                        if(win.recent.length>1) win.openApp(win.recent[0]===win.appRoute?win.recent[1]:win.recent[0])
+                    } else { const action=Nav.bottomAction(dy,-centroid.velocity.y,Date.now()-started,win.height); if(action==="recent")win.panel("recent",false); else if(action==="home")win.home() }
                 }
-                UI.ActionPill { tokens:theme; text:"▢"; implicitWidth:48; onClicked:win.panel("recent",false) }
+                onActiveTranslationChanged: if(active){dy=-activeTranslation.y;dx=activeTranslation.x}
+                onCanceled:{dy=0;dx=0}
             }
         }
+
     }
-    Loader { anchors.fill:parent; active:win.lockPreview; sourceComponent:Shell.LockSurface { tokens:theme; preview:true; wallpaperStyle:win.wallpaperStyle; onSleepRequested:win.screenAsleep=true; batteryPercent:win.battery; clockRunning:win.active && !win.screenAsleep; onPreviewDismissRequested:win.lockPreview=false } }
-    Loader { anchors.fill:parent; z:25; active:win.identityGate; visible:active; onLoaded:if(labEmbedded && identityLab.state!=="ready")win.identityUIRequested=true; sourceComponent:Component { IdentityOnboarding { tokens:theme; onCloseRequested:win.identityUIRequested=false } } }
+    Loader { anchors.fill:parent; active:win.lockPreview; sourceComponent:Shell.LockSurface { tokens:theme; preview:true; wallpaperStyle:win.wallpaperStyle; onWallpaperRequested:style=>win.wallpaperStyle=style; onSleepRequested:win.screenAsleep=true; batteryPercent:win.battery; clockRunning:win.active && !win.screenAsleep; onPreviewDismissRequested:win.lockPreview=false } }
+    Loader { anchors.fill:parent; z:25; active:win.identityGate; visible:active; sourceComponent:Component { IdentityOnboarding { tokens:theme; onCloseRequested:win.identityUIRequested=false } } }
     InputPanel { id: keyboard; z: 10; width:parent.width; anchors.bottom:parent.bottom; visible:active && !win.lockPreview }
     Rectangle { anchors.fill:parent; z:20; color:"#000000"; visible:win.splashVisible; opacity:splashMotion.active?splashMotion.progress:1
         Column { anchors.centerIn: parent; spacing: 12
-            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Spyder."; color: "#ffffff"; font.pixelSize: 60; font.weight: Font.DemiBold }
-            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Powered by Spyder OS"; color: "#c8c8c8"; font.pixelSize: 15 }
+            Image { anchors.horizontalCenter:parent.horizontalCenter; source:"../icons/spyder-brand.png"; width:140; height:140; fillMode:Image.PreserveAspectFit; smooth:true }
+            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Spyder OS"; color: "#c8c8c8"; font.pixelSize: 15 }
         }
         MouseArea { anchors.fill:parent }
     }

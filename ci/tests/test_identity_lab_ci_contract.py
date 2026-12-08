@@ -9,7 +9,8 @@ class IdentityLabCIContract(unittest.TestCase):
         self.assertIn('SpyderOSLabLauncher.present()',app)
         self.assertIn('#if os(iOS) && SPYDER_OS_LAB',app)
         bridge=(ROOT/'OSLab/host/IOSBridge.mm').read_text()
-        self.assertIn('Exit OS Lab',bridge)
+        self.assertIn('initWithItems:@[@"Spyder OS",@"Root"]',bridge)
+        self.assertIn('workspaceChanged:',bridge)
         self.assertIn('dismissViewControllerAnimated:',bridge)
     def test_release_requires_native_framework(self):
         verify=(ROOT/'ci/verify.py').read_text()

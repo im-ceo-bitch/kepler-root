@@ -26,17 +26,23 @@ static char *qtArgv[]={qtName,qtEffects,nullptr};
 -(void)viewDidLoad {
  [super viewDidLoad];self.view.backgroundColor=UIColor.blackColor;
  [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(backgrounded:) name:UIApplicationDidEnterBackgroundNotification object:nil];
- UIButton *exit=[UIButton buttonWithType:UIButtonTypeSystem];[exit setTitle:@"‹  Exit OS Lab" forState:UIControlStateNormal];[exit addTarget:self action:@selector(exitLab) forControlEvents:UIControlEventTouchUpInside];
- UILabel *label=[UILabel new];label.text=@"DEVNET LAB";label.textColor=UIColor.secondaryLabelColor;label.font=[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+ [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(foregrounded:) name:UIApplicationDidBecomeActiveNotification object:nil];
+ UISegmentedControl *selector=[[UISegmentedControl alloc] initWithItems:@[@"Spyder OS",@"Root"]];
+ selector.selectedSegmentIndex=0;selector.accessibilityLabel=@"Рабочая среда / Workspace";
+ [selector setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
+ [selector addTarget:self action:@selector(workspaceChanged:) forControlEvents:UIControlEventValueChanged];
  UIView *bar=[UIView new];bar.backgroundColor=UIColor.systemBackgroundColor;
  _container=[UIView new];_container.clipsToBounds=YES;
- for(UIView *v in @[bar,exit,label,_container])v.translatesAutoresizingMaskIntoConstraints=NO;
- [self.view addSubview:bar];[bar addSubview:exit];[bar addSubview:label];[self.view addSubview:_container];
+ for(UIView *v in @[bar,selector,_container])v.translatesAutoresizingMaskIntoConstraints=NO;
+ [self.view addSubview:bar];[bar addSubview:selector];[self.view addSubview:_container];
  UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
- [NSLayoutConstraint activateConstraints:@[[bar.topAnchor constraintEqualToAnchor:safe.topAnchor],[bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[bar.heightAnchor constraintEqualToConstant:44],[exit.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:16],[exit.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],[label.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-16],[label.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],[_container.topAnchor constraintEqualToAnchor:bar.bottomAnchor],[_container.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[_container.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[_container.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]]];
+ [NSLayoutConstraint activateConstraints:@[[bar.topAnchor constraintEqualToAnchor:safe.topAnchor],[bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[bar.heightAnchor constraintEqualToConstant:34],[selector.centerXAnchor constraintEqualToAnchor:bar.centerXAnchor],[selector.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],[selector.widthAnchor constraintEqualToConstant:148],[selector.heightAnchor constraintEqualToConstant:28],[_container.topAnchor constraintEqualToAnchor:bar.bottomAnchor],[_container.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[_container.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[_container.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]]];
 }
 -(void)viewDidAppear:(BOOL)animated {
- [super viewDidAppear:animated];if(_runtime||_failure)return;
+ [super viewDidAppear:animated];[self startRuntime];
+}
+-(void)startRuntime {
+ if(_runtime||_failure)return;
  if(!QCoreApplication::instance()){qtApp=new QGuiApplication(qtArgc,qtArgv);qtApp->setQuitOnLastWindowClosed(false);QQuickStyle::setStyle("Basic");}
  if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance())){[self failWithDetails:@"LAB-01: QGuiApplication is unavailable."];return;}
  _runtime=std::make_unique<Runtime>();
@@ -54,7 +60,7 @@ static char *qtArgv[]={qtName,qtEffects,nullptr};
  _failure=[UITextView new];_failure.backgroundColor=UIColor.blackColor;
  _failure.textColor=UIColor.whiteColor;_failure.font=[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];
  _failure.editable=NO;_failure.selectable=YES;_failure.textContainerInset=UIEdgeInsetsMake(24,16,24,16);
- _failure.text=[NSString stringWithFormat:@"Spyder OS Lab could not start.\n\n%@\n\nExit OS Lab and reopen after updating the build.",details?:@"Unknown startup error."];
+ _failure.text=[NSString stringWithFormat:@"Spyder OS Lab could not start.\n\n%@\n\nSwitch to Root and reopen Spyder OS after updating the build.",details?:@"Unknown startup error."];
  _failure.frame=_container.bounds;_failure.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;[_container addSubview:_failure];
 }
 -(void)tearDownRuntime {
@@ -62,13 +68,20 @@ static char *qtArgv[]={qtName,qtEffects,nullptr};
  [_qtView removeFromSuperview];_qtView=nil;_runtime.reset();
 }
 -(void)backgrounded:(NSNotification *)notification {
- self.view.hidden=YES;[self tearDownRuntime];[self dismissViewControllerAnimated:NO completion:nil];
+ self.view.hidden=YES;[self tearDownRuntime];
 }
+-(void)foregrounded:(NSNotification *)notification {
+ if(!self.presentingViewController || self.isBeingDismissed)return;
+ self.view.hidden=NO;[self startRuntime];
+}
+-(void)workspaceChanged:(UISegmentedControl *)sender { if(sender.selectedSegmentIndex==1)[self exitLab]; }
 -(void)exitLab { [self tearDownRuntime];[self dismissViewControllerAnimated:YES completion:nil]; }
 -(void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated];if(self.isBeingDismissed||self.presentingViewController==nil){[self tearDownRuntime];} }
 -(void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self];[self tearDownRuntime]; }
 @end
-extern "C" __attribute__((visibility("default"))) void SpyderLabPresent(void *parent) {
+static void presentLab(void *parent, BOOL animated) {
  UIViewController *vc=(__bridge UIViewController*)parent;if(!vc||vc.presentedViewController)return;
- SpyderLabController *lab=[SpyderLabController new];lab.modalPresentationStyle=UIModalPresentationFullScreen;[vc presentViewController:lab animated:YES completion:nil];
+ SpyderLabController *lab=[SpyderLabController new];lab.modalPresentationStyle=UIModalPresentationFullScreen;[vc presentViewController:lab animated:animated completion:nil];
 }
+extern "C" __attribute__((visibility("default"))) void SpyderLabPresent(void *parent) { presentLab(parent, YES); }
+extern "C" __attribute__((visibility("default"))) void SpyderLabPresentWithoutAnimation(void *parent) { presentLab(parent, NO); }

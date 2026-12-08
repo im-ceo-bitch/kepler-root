@@ -72,7 +72,7 @@ FocusScope {
     Rectangle {
         anchors.fill: parent; visible: root.active
         color: root.tokens.dark ? "#000000" : "#ffffff"
-        opacity: root.reduceTransparency || !root.effectsAvailable ? 0.97*root.bg : 0.62*root.bg
+        opacity: root.reduceTransparency || !root.effectsAvailable ? 0.97*root.bg : 0.38*root.bg
     }
     Rectangle {
         anchors.fill: parent; visible: root.active && root.effectsAvailable && !root.reduceTransparency

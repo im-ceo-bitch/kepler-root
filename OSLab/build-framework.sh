@@ -63,6 +63,7 @@ done < <(find "$out/qt" -type d -name SpyderLabKit.framework -not -path '*/CMake
 xcrun lipo "$framework/SpyderLabKit" -verify_arch arm64
 nm -gU "$framework/SpyderLabKit" > "$out/lab-exports.txt"
 grep -Eq '[[:space:]]_SpyderLabPresent$' "$out/lab-exports.txt"
+grep -Eq '[[:space:]]_SpyderLabPresentWithoutAnimation$' "$out/lab-exports.txt"
 # Qt for iOS is linked into the framework; reject external Qt dylibs rather
 # than silently publishing an app that crashes when the loader starts.
 otool -L "$framework/SpyderLabKit" > "$out/lab-dependencies.txt"
