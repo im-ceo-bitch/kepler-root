@@ -1,0 +1,65 @@
+{
+  "717821db3911e0eb95d947d53c552f6089905ec02911436978c312af34c42ba7": {
+    "build": 7,
+    "attempt": 1,
+    "profile": "005",
+    "boot": {
+      "path": "hardware-005/starlte-container-005-REVIEW-ONLY.bin",
+      "size": 35536912,
+      "sha256": "27807b9e2dba09b16e262e6f55cf07226c2e5d8c44cf5ff2809098154e944ff4"
+    },
+    "rootfs": {
+      "path": "spyder-rootfs.ext4",
+      "size": 2147483648,
+      "sha256": "e55e9ff2b4768ba3b79b73b72aad9851370f9911d01030906260fdf355a331ce"
+    },
+    "contract": {
+      "schema": 1,
+      "status": "INSTALLATION_016_REVIEW_ONLY",
+      "target": "SM-G960F/starlte",
+      "first_profile": "005",
+      "build_identity": {
+        "commit": "8a7f277915506395ed0ed5fb6251d40605072e3c",
+        "build": 7,
+        "attempt": 1
+      },
+      "metadata": {
+        "manifest.json": {
+          "bytes": 502,
+          "sha256": "40bbd08a03ea18438277a7b00b73709b2c1141efa0a0cb07a9f300a4929e8101"
+        },
+        "release-009.json": {
+          "bytes": 1757,
+          "sha256": "511a3cd52b0f990ac2f3fce6d34060b0a631ddc0d33d824c19cc298a2d9b2c81"
+        },
+        "activation-002.json": {
+          "bytes": 683,
+          "sha256": "365bb855e62be70e015b1c08b972f5b3301971093743fb432dfa143584861792"
+        },
+        "build-info.txt": {
+          "bytes": 64,
+          "sha256": "01c94e6c07f44746210b12f9044be359abb9d6002e8886b0c1627065cfa5dcdb"
+        }
+      },
+      "boot": {
+        "path": "hardware-005/starlte-container-005-REVIEW-ONLY.bin",
+        "size": 35536912,
+        "sha256": "27807b9e2dba09b16e262e6f55cf07226c2e5d8c44cf5ff2809098154e944ff4"
+      },
+      "rootfs": {
+        "path": "spyder-rootfs.ext4",
+        "size": 2147483648,
+        "sha256": "e55e9ff2b4768ba3b79b73b72aad9851370f9911d01030906260fdf355a331ce"
+      },
+      "flash_allowed": false,
+      "install_allowed": false,
+      "hardware_verified": false,
+      "required": [
+        "verified_recovery_backup",
+        "live_pit_match",
+        "offline_signed_engineering_authorization",
+        "operator_verified_recovery_path"
+      ]
+    }
+  }
+}

@@ -10,7 +10,11 @@ struct SpiderConnectWorkspace: View {
         ContentUnavailableView {
             Label("Spider Connect", systemImage: "cable.connector")
         } description: {
-            Text("USB-прошивка доступна в локальной инженерной сборке Root. Запустите Build Spider Connect.command из репозитория. TestFlight-сборка сохраняет App Sandbox и не запускает Heimdall.")
+            Text("Установка выполняется в отдельном Spider Connect для macOS. Скачайте DMG из GitHub Actions → Spider Connect DMG.")
+        } actions: {
+            Button("Открыть Spider Connect") {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Spider Connect.app"))
+            }
         }
         #endif
     }
