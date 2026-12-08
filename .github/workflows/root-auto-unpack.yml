@@ -8,7 +8,8 @@ permissions:
   contents: write
 concurrency:
   group: spyder-root-unpack
-  cancel-in-progress: false
+  # A new request replaces a stuck or obsolete unpack run.
+  cancel-in-progress: true
 jobs:
   unpack:
     runs-on: ubuntu-latest
@@ -22,10 +23,15 @@ jobs:
         id: archive
         shell: bash
         run: |
+          set -euo pipefail
           shopt -s nullglob
           archives=(root-update*.zip)
           if (( ${#archives[@]} == 0 )); then
+            echo 'present=false' >> "$GITHUB_OUTPUT"
             echo 'No update archive to apply.' >> "$GITHUB_STEP_SUMMARY"
+          elif (( ${#archives[@]} > 1 )); then
+            echo '::error::Keep exactly one root-update ZIP in the repository root.'
+            exit 1
           else
             echo 'present=true' >> "$GITHUB_OUTPUT"
           fi
@@ -48,7 +54,7 @@ jobs:
             git push origin HEAD:main
           fi
           git rev-parse HEAD > "$RUNNER_TEMP/root-applied-revision.txt"
-          echo 'Update unpacked. The TestFlight workflow will start via workflow_run.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Update unpacked. Start the desired TestFlight workflow manually.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: steps.archive.outputs.present == 'true'
         with:
