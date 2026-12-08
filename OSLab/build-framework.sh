@@ -48,7 +48,9 @@ fi
 # keeps local builds without a QT_HOST_PATH override working on macOS.
 set --
 if [[ -n "${QT_HOST_PATH:-}" ]]; then set -- "-DQT_HOST_PATH=$QT_HOST_PATH"; fi
-"$QT_IOS_DIR/bin/qt-cmake" -S OSLab -B "$out/qt" -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO -DSPYDER_IDENTITY_LIBRARY="$identity" "$@"
+"$QT_IOS_DIR/bin/qt-cmake" -S OSLab -B "$out/qt" -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO -DSPYDER_IDENTITY_LIBRARY="$identity" "$@" 2>&1 | tee "$out/qml-configure.log"
+# Qt import scanner may emit syntax errors while CMake exits successfully.
+python3 ci/verify_qml_scan.py "$out/qml-configure.log"
 cmake --build "$out/qt" --config Release --target SpyderLabKit -- -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
 framework=""
 while IFS= read -r candidate; do

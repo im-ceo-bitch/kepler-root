@@ -6,6 +6,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QCoreApplication>
+#include <QByteArray>
 #include <memory>
 #include "Runtime.h"
 // Experimental UIKit/Qt bridge. No RootStore or production credentials.
@@ -20,7 +21,7 @@ static char *qtArgv[]={qtName,qtEffects,nullptr};
  std::unique_ptr<Runtime> _runtime;
  UIView *_qtView;
  UIView *_container;
- UILabel *_failure;
+ UITextView *_failure;
 }
 -(void)viewDidLoad {
  [super viewDidLoad];self.view.backgroundColor=UIColor.blackColor;
@@ -37,14 +38,25 @@ static char *qtArgv[]={qtName,qtEffects,nullptr};
 -(void)viewDidAppear:(BOOL)animated {
  [super viewDidAppear:animated];if(_runtime||_failure)return;
  if(!QCoreApplication::instance()){qtApp=new QGuiApplication(qtArgc,qtArgv);qtApp->setQuitOnLastWindowClosed(false);QQuickStyle::setStyle("Basic");}
- if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance())){[self fail];return;}
- _runtime=std::make_unique<Runtime>();if(!_runtime->load(true)){_runtime.reset();[self fail];return;}
+ if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance())){[self failWithDetails:@"LAB-01: QGuiApplication is unavailable."];return;}
+ _runtime=std::make_unique<Runtime>();
+ if(!_runtime->load(true)){
+  const QByteArray utf8=_runtime->startupError.toUtf8();
+  NSString *details=[NSString stringWithUTF8String:utf8.constData()];
+  _runtime.reset();[self failWithDetails:details];return;
+ }
  QQuickWindow *w=_runtime->window;w->setFlags(Qt::SubWindow);w->setGeometry(0,0,int(_container.bounds.size.width),int(_container.bounds.size.height));w->show();
- _qtView=(__bridge UIView*)reinterpret_cast<void*>(w->winId());if(!_qtView){_runtime.reset();[self fail];return;}
+ _qtView=(__bridge UIView*)reinterpret_cast<void*>(w->winId());if(!_qtView){_runtime.reset();[self failWithDetails:@"LAB-05: Qt did not provide a native UIView."];return;}
  [_container addSubview:_qtView];_qtView.frame=_container.bounds;_qtView.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
 }
 -(void)viewDidLayoutSubviews { [super viewDidLayoutSubviews];if(_runtime&&_qtView){_qtView.frame=_container.bounds;_runtime->window->resize(int(_container.bounds.size.width),int(_container.bounds.size.height));} }
--(void)fail { _failure=[UILabel new];_failure.text=@"Qt runtime could not start. Exit and review the Lab build.";_failure.textColor=UIColor.whiteColor;_failure.numberOfLines=0;_failure.textAlignment=NSTextAlignmentCenter;_failure.frame=_container.bounds;_failure.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;[_container addSubview:_failure]; }
+-(void)failWithDetails:(NSString *)details {
+ _failure=[UITextView new];_failure.backgroundColor=UIColor.blackColor;
+ _failure.textColor=UIColor.whiteColor;_failure.font=[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];
+ _failure.editable=NO;_failure.selectable=YES;_failure.textContainerInset=UIEdgeInsetsMake(24,16,24,16);
+ _failure.text=[NSString stringWithFormat:@"Spyder OS Lab could not start.\n\n%@\n\nExit OS Lab and reopen after updating the build.",details?:@"Unknown startup error."];
+ _failure.frame=_container.bounds;_failure.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;[_container addSubview:_failure];
+}
 -(void)tearDownRuntime {
  if(_runtime){_runtime->identity.lock();if(_runtime->window)_runtime->window->hide();}
  [_qtView removeFromSuperview];_qtView=nil;_runtime.reset();

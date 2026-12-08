@@ -109,7 +109,8 @@ ApplicationWindow {
             id: overlay; anchors.fill: parent; anchors.bottomMargin: 48
             tokens: theme; profile: profile; effectsAvailable: !win.softwareProfile; reduceTransparency: win.reducedTransparency
             baseContent: Item {
-                HomeScreen { anchors.fill: parent; tokens: theme; snapshot: win.snapshot; wallpaperStyle:win.wallpaperStyle; onSleepRequested:{win.showLockPreview();win.screenAsleep=true}; visible: win.appRoute === "" || appMotion.active || appMotion.progress < 1; enabled: win.appRoute === ""; onAppRequested: name=>win.openApp(name); onPanelRequested: name=>win.panel(name,false) }
+                HomeScreen { anchors.fill: parent; tokens: theme; snapshot: win.snapshot; wallpaperStyle:win.wallpaperStyle; onSleepRequested: { win.showLockPreview(); win.screenAsleep=true }
+                    visible: win.appRoute === "" || appMotion.active || appMotion.progress < 1; enabled: win.appRoute === ""; onAppRequested: name=>win.openApp(name); onPanelRequested: name=>win.panel(name,false) }
                 Loader {
                     id: appLoader; anchors.fill: parent; anchors.topMargin: 42; active: win.appRoute!==""; visible: active
                     transform: Translate { x: theme.reduceMotion ? 0 : appLoader.width * (1-appMotion.progress) }
