@@ -32,7 +32,7 @@ fn pubkey(k:&SigningKey)->[u8;32]{k.verifying_key().to_bytes()}
 fn message(domain:&[u8],id:&[u8;32],key:&[u8;32])->Vec<u8>{[domain,&id[..],&key[..]].concat()}
 fn mode(s:&str)->Result<&str>{if matches!(s,"standard"|"sovereign"){Ok(s)}else{Err("invalid_mode")}}
 fn enroll(p:&str,m:&str)->Result<Value>{
- let p=phrase(p)?; let root=derive(&p,b"identity-signing.v1")?; let c=SigningKey::from_bytes(&random32()?); let d=SigningKey::from_bytes(&random32()?); let id=pubkey(&root);
+ let p=phrase(p)?; let root=derive(&p,b"identity-signing.v1")?; let c=SigningKey::from_bytes(&*random32()?); let d=SigningKey::from_bytes(&*random32()?); let id=pubkey(&root);
  Ok(json!({"version":2,"id":hex::encode(id),"mode":mode(m)?,"controller_private":hex::encode(c.to_bytes()),"controller_public":public_key(&c),"controller_proof":hex::encode(crypto::sign(&root,&message(CONTROLLER,&id,&pubkey(&c)))),"device_private":hex::encode(d.to_bytes()),"device_public":public_key(&d),"device_signature":hex::encode(crypto::sign(&root,&message(DEVICE,&id,&pubkey(&d)))),"checkpoint":null,"chain_checkpoint":null,"pending":null}))
 }
 fn key(r:&Value,f:&str)->Result<SigningKey>{let b=Zeroizing::new(bytes::<32>(text(r,f)?)?);Ok(SigningKey::from_bytes(&b))}
@@ -72,14 +72,14 @@ fn prepare(mut r:Value,n:&Value,p:&str,recover:bool)->Result<Value>{
  let first=num(cp,"height")?.checked_add(1).ok_or("height_overflow")?;let state=text(cp,"state")?;
  let controller=key(&r,"controller_private")?;let device=key(&r,"device_private")?;let id=text(&r,"id")?.to_owned();
  let (seq,op,author,proof)=if recover{
-  if state=="unregistered"{return Err("cannot_recover_unregistered");}let root=root_for(&r,p)?;let replacement=SigningKey::from_bytes(&random32()?);
+  if state=="unregistered"{return Err("cannot_recover_unregistered");}let root=root_for(&r,p)?;let replacement=SigningKey::from_bytes(&*random32()?);
   (num(&cp["record"],"next_sequence")?,Operation::RecoveryReset{new_controller_key:public_key(&replacement)},root,replacement)
  }else if state=="unregistered"{(0,Operation::IdentityRegister{controller_key:public_key(&controller)},root_for(&r,p)?,controller)}
  else if state=="enroll_required"{(num(&cp["record"],"next_sequence")?,Operation::DeviceEnroll{device_key:public_key(&device),role:DeviceRole::Os},controller,device)}else{return Err("no_registration_action_or_pairing_required");};
  let payload=Payload{version:identity::VERSION,chain_id:IDENTITY_CHAIN_ID.into(),genesis_hash:g,identity_id:id,sequence:seq,valid_from:first,valid_until:first.checked_add(128).ok_or("height_overflow")?,author_key:public_key(&author),operation:op};
  let signature=hex::encode(crypto::sign(&author,&payload.signing_bytes().map_err(|_|"bad_payload")?));let key_proof=Some(hex::encode(crypto::sign(&proof,&payload.key_proof_bytes().map_err(|_|"bad_proof")?)));
  let envelope=SignedOperation{payload,signature,key_proof};envelope.verify_crypto().map_err(|_|"bad_signature")?;
- if recover{let id=bytes::<32>(text(&r,"id")?)?;let d=SigningKey::from_bytes(&random32()?);r["device_private"]=json!(hex::encode(d.to_bytes()));r["device_public"]=json!(public_key(&d));r["device_signature"]=json!(hex::encode(crypto::sign(&author,&message(DEVICE,&id,&pubkey(&d)))));r["controller_private"]=json!(hex::encode(proof.to_bytes()));r["controller_public"]=json!(public_key(&proof));r["controller_proof"]=json!(hex::encode(crypto::sign(&author,&message(CONTROLLER,&id,&pubkey(&proof)))));}
+ if recover{let id=bytes::<32>(text(&r,"id")?)?;let d=SigningKey::from_bytes(&*random32()?);r["device_private"]=json!(hex::encode(d.to_bytes()));r["device_public"]=json!(public_key(&d));r["device_signature"]=json!(hex::encode(crypto::sign(&author,&message(DEVICE,&id,&pubkey(&d)))));r["controller_private"]=json!(hex::encode(proof.to_bytes()));r["controller_public"]=json!(public_key(&proof));r["controller_proof"]=json!(hex::encode(crypto::sign(&author,&message(CONTROLLER,&id,&pubkey(&proof)))));}
  r["pending"]=serde_json::to_value(envelope).map_err(|_|"serialization")?;validate(&r)?;Ok(r)
 }
 fn pairing_template(r:&Value,device:&str,role:&str)->Result<Value>{

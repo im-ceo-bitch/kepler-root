@@ -2,8 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin ]] || { echo 'macOS + Xcode required'; exit 1; }
-: "${QT_IOS_DIR:?Set QT_IOS_DIR to an installed distribution-compatible Qt 6 iOS kit}"
-[[ -x "$QT_IOS_DIR/bin/qt-cmake" ]]
+if [[ -n "${QT_IOS_DIR:-}" ]]; then
+  [[ -x "$QT_IOS_DIR/bin/qt-cmake" ]] || { echo '::error::Qt iOS SDK unavailable'; exit 1; }
+elif [[ "${SPYDER_LAB_AUTO_QT:-0}" != 1 ]]; then
+  echo 'Set QT_IOS_DIR to an installed distribution-compatible Qt 6 iOS kit' >&2
+  exit 1
+fi
 command -v cargo >/dev/null
 command -v cmake >/dev/null
 command -v rustup >/dev/null
@@ -19,6 +23,16 @@ cargo test --manifest-path OSLab/identity/Cargo.toml --target-dir "$out/rust-hos
 SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --release --target aarch64-apple-ios --manifest-path OSLab/identity/Cargo.toml --target-dir "$out/rust-ios"
 identity="$out/rust-ios/aarch64-apple-ios/release/libspyder_os_identity.a"
 lipo -verify_arch arm64 "$identity"
+# Only fetch the large Qt SDK after the real Rust host tests and iOS build succeed.
+if [[ -z "${QT_IOS_DIR:-}" ]]; then
+  : "${RUNNER_TEMP:?}"
+  version="${SPYDER_QT_VERSION:-6.10.2}"
+  python3 -m venv "$RUNNER_TEMP/oslab-aqt"
+  "$RUNNER_TEMP/oslab-aqt/bin/python" -m pip install 'aqtinstall==3.3.0'
+  "$RUNNER_TEMP/oslab-aqt/bin/aqt" install-qt mac ios "$version" ios --autodesktop -O "$RUNNER_TEMP/spyder-qt"
+  export QT_IOS_DIR="$RUNNER_TEMP/spyder-qt/$version/ios"
+fi
+[[ -x "$QT_IOS_DIR/bin/qt-cmake" ]] || { echo '::error::Qt iOS SDK unavailable'; exit 1; }
 args=()
 if [[ -n "${QT_HOST_PATH:-}" ]]; then args+=("-DQT_HOST_PATH=$QT_HOST_PATH"); fi
 "$QT_IOS_DIR/bin/qt-cmake" -S OSLab -B "$out/qt" -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO -DSPYDER_IDENTITY_LIBRARY="$identity" "${args[@]}"
