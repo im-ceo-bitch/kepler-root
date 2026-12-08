@@ -17,8 +17,8 @@ class LabBinaryTests(TestCase):
         self.links = f'{self.binary}:\n {self.name} (compatibility version 1.0.0)\n /usr/lib/libc++.1.dylib (compatibility version 1.0.0)\n'
         self.symbols = '000000000001 T _SpyderLabPresent\n'
 
-    def check(self, install, links, symbols):
-        with mock.patch.object(verify_lab_binary.subprocess, 'check_output', side_effect=[install, links, symbols]):
+    def check(self, install, links, symbols, undefined=""):
+        with mock.patch.object(verify_lab_binary.subprocess, 'check_output', side_effect=[install, links, symbols, undefined]):
             verify_lab_binary.verify(self.binary)
 
     def test_self_contained_framework(self):
@@ -35,3 +35,11 @@ class LabBinaryTests(TestCase):
     def test_missing_entry_point(self):
         with self.assertRaisesRegex(SystemExit, 'not exported'):
             self.check(self.install, self.links, '000000000001 T _other\n')
+
+    def test_exported_main_rejected(self):
+        with self.assertRaisesRegex(SystemExit, 'must not export'):
+            self.check(self.install, self.links, self.symbols + '000000000002 T _main\n')
+
+    def test_unresolved_main_rejected(self):
+        with self.assertRaisesRegex(SystemExit, 'unresolved'):
+            self.check(self.install, self.links, self.symbols, '                 U _main\n')

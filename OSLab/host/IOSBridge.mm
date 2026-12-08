@@ -1,3 +1,6 @@
+#if !__has_feature(objc_arc)
+#error Spyder Lab Objective-C++ bridge requires ARC.
+#endif
 #import <UIKit/UIKit.h>
 #include <QGuiApplication>
 #include <QQuickStyle>

@@ -19,6 +19,11 @@ def verify(binary):
     symbols = subprocess.check_output(['nm', '-gU', str(binary)], text=True)
     if not any(line.endswith(' _SpyderLabPresent') for line in symbols.splitlines()):
         raise SystemExit('Lab entry point SpyderLabPresent is not exported')
+    if any(line.split()[-1:] == ['_main'] for line in symbols.splitlines()):
+        raise SystemExit('Lab must not export an application main symbol')
+    undefined = subprocess.check_output(['nm', '-u', str(binary)], text=True)
+    if any(line.split()[-1:] == ['_main'] for line in undefined.splitlines()):
+        raise SystemExit('Lab has an unresolved application main symbol')
     print('Lab framework: install name, system dependencies and exported entry point verified.')
 
 
