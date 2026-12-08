@@ -15,7 +15,7 @@ case "${PLATFORM:-}" in ios|macos|both) ;; *) echo 'Invalid PLATFORM' >&2; exit 
 # Always generate the correct project. Never silently archive the non-Lab iOS app.
 if [[ "$PLATFORM" == ios || "$PLATFORM" == both ]]; then
   python3 ci/verify.py --prepare-ios
-  test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo 'Lab preparation failed; refusing standard iOS archive' >&2; exit 1; }
+  test -f OSLab/Generated/SpyderLabKit.framework/SpyderLabKit || { echo 'OS Lab framework missing after preparation; refusing standard iOS archive' >&2; exit 1; }
   if [[ "$PLATFORM" == ios ]]; then
     xcodegen generate --spec project-ios.yml
   else

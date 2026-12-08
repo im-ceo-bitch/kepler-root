@@ -34,8 +34,9 @@ print('macOS sandbox source and target configuration verified.')
 from verify_engine_snapshot import check as verify_engine_snapshot
 verify_engine_snapshot()
 
-# Source checks also run on Linux/unpack. Only the release archive opts into SDK preparation.
-import argparse, subprocess
+# Source checks also run on Linux. On macOS release CI, prepare before XcodeGen
+# because the unified workflow runs its macOS XCTest phase before archive.sh.
+import argparse, subprocess, os, sys
 parser = argparse.ArgumentParser()
 parser.add_argument('--prepare-ios', action='store_true')
 args = parser.parse_args()
@@ -48,5 +49,7 @@ assert ios_spec == lab_spec.split('  SpyderRootMac:', 1)[0], 'iOS-only spec drif
 assert 'SPYDER_OS_LAB' in ios_spec and 'OSLab/Generated/SpyderLabKit.framework' in ios_spec
 assert 'embed: true' in ios_spec and 'codeSign: true' in ios_spec
 print('Default, iOS-only and unified Lab release specifications verified.')
-if args.prepare_ios:
+release_ci = (sys.platform == 'darwin' and os.environ.get('GITHUB_ACTIONS') == 'true'
+              and os.environ.get('PLATFORM') in ('ios', 'both'))
+if args.prepare_ios or release_ci:
  subprocess.run(['bash', 'OSLab/prepare-ci.sh'], cwd=root, check=True)

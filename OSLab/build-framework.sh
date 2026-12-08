@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 [[ -x "$QT_IOS_DIR/bin/qt-cmake" ]]
 command -v cargo >/dev/null
 command -v cmake >/dev/null
+command -v rustup >/dev/null
+rustup target add aarch64-apple-ios
 python3 OSLab/verify.py
 out="$PWD/OSLab/build-ios"
 mkdir -p "$out"
@@ -40,4 +42,5 @@ if tail -n +2 "$out/lab-dependencies.txt" | grep -E '(@rpath/Qt|/Qt[^ /]*\.frame
 fi
 mkdir -p OSLab/Generated
 ditto "$framework" OSLab/Generated/SpyderLabKit.framework
+python3 ci/verify_lab_binary.py OSLab/Generated/SpyderLabKit.framework/SpyderLabKit
 printf '%s\n' 'Native ARM64 Qt/Rust framework prepared for XcodeGen.'
