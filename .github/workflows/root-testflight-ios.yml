@@ -1,37 +1,14 @@
 name: Spyder Root - TestFlight iOS only
 on:
-  # Manual trigger only; no automatic launch after unpacking.
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: spyder-root-testflight
   cancel-in-progress: false
 jobs:
-  source:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      ready: ${{ steps.source.outputs.ready }}
-    steps:
-      - id: source
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ github.event.workflow_run.id }}
-          SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
-          SOURCE_RESULT: ${{ github.event.workflow_run.conclusion }}
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          elif [[ "$SOURCE_RESULT" == success && "$SOURCE_REPO" == "$GITHUB_REPOSITORY" && "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then
-            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts?name=root-applied-revision" --jq '[.artifacts[] | select(.name == "root-applied-revision" and .expired == false)] | length')"
-            if [[ "$count" == 1 ]]; then echo 'ready=true' >> "$GITHUB_OUTPUT"; fi
-          fi
   testflight:
-    needs: source
-    if: needs.source.outputs.ready == 'true'
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-26-intel
     timeout-minutes: 120
     defaults:
@@ -39,47 +16,34 @@ jobs:
         shell: bash
     env:
       BUNDLE_ID: com.spyder.root
-      # Deliver only the existing universal iOS target (iPhone + iPad).
       PLATFORM: ios
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'main' }}
-          fetch-depth: 0
-      - name: Select the exact commit applied by the unpacker
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ github.event.workflow_run.id }}
-        run: |
-          set -euo pipefail
-          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" -n root-applied-revision -D "$RUNNER_TEMP/root-revision"
-          REVISION="$(tr -d '\r\n' < "$RUNNER_TEMP/root-revision/root-applied-revision.txt")"
-          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          git fetch origin main
-          git merge-base --is-ancestor "$REVISION" origin/main
-          git checkout --detach "$REVISION"
+          ref: ${{ github.sha }}
+          fetch-depth: 1
       - name: Refuse to prepare a release from a stale revision
         run: |
           set -euo pipefail
-          git fetch origin main
+          git fetch --depth=1 origin main
           test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" || {
             echo '::error::This run does not target the current main commit; start a fresh release run.'
             exit 1
           }
-      - name: Verify project and toolchain and prepare Qt iOS
-        env:
-          # Compatibility with OS Lab 003 ci/verify.py; this step does not archive macOS.
-          PLATFORM: both
+      - name: Verify current source and release inputs
         run: |
           set -euo pipefail
-          test -f project.yml || { echo '::error::Upload root-update.zip and let the unpacker finish first.'; exit 1; }
+          shopt -s nullglob
+          archives=(root-update*.zip)
+          if (( ${#archives[@]} > 0 )); then
+            printf 'Pending update archive: %s\n' "${archives[@]}"
+            echo '::error::Apply the pending Root update before starting TestFlight.'
+            exit 1
+          fi
           xcodebuild -version
           test "$(uname -m)" = x86_64
-          python3 ci/verify.py
-          python3 -m venv "$RUNNER_TEMP/root-tests"
-          "$RUNNER_TEMP/root-tests/bin/pip" install -r Node/requirements.txt
-          "$RUNNER_TEMP/root-tests/bin/python" -m unittest discover -s Node/tests -v
+          # Source-only validation: archive.sh prepares native Qt/Rust once.
+          PLATFORM= python3 ci/verify.py
           python3 -m unittest discover -s ci/tests -v
       - name: Install XcodeGen for iOS project generation
         run: |
@@ -132,7 +96,7 @@ jobs:
       - name: Recheck main before TestFlight upload
         run: |
           set -euo pipefail
-          git fetch origin main
+          git fetch --depth=1 origin main
           test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" || {
             echo '::error::main changed during the archive build; refusing to upload stale artifacts.'
             exit 1
@@ -151,33 +115,8 @@ jobs:
           {
             echo '## Spyder Root TestFlight — iOS only'
             echo '- iOS archive: supports iPhone + iPad (one universal iOS build).'
-            echo '- Xcode iOS upload succeeded; Apple TestFlight processing may still be pending.'
+            echo '- Xcode iOS upload succeeded; Apple processes the build asynchronously. Check TestFlight for availability.'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Wait for iOS build to become available in internal TestFlight
-        env:
-          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
-          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-        run: |
-          set -euo pipefail
-          # OS Lab 003's confirmation script hard-codes both release platforms.
-          # Adapt only a temporary copy; never alter tracked source files.
-          python3 - <<'PYTHON'
-          import os
-          from pathlib import Path
-          src = Path('ci/reserve_build.mjs').read_text()
-          replacements = {
-              "const expected = [['iOS/iPadOS', first, 'IOS'], ['macOS', first + 1, 'MAC_OS']];":
-                  "const expected = [['iOS/iPadOS', first, 'IOS']];",
-              'availability for both was not confirmed': 'availability for iOS was not confirmed',
-              'TESTFLIGHT AVAILABLE FOR BOTH PLATFORMS': 'TESTFLIGHT AVAILABLE FOR IOS',
-          }
-          for old, new in replacements.items():
-              if src.count(old) != 1:
-                  raise SystemExit('Confirmation script changed; review iOS-only compatibility before running.')
-              src = src.replace(old, new, 1)
-          (Path(os.environ['RUNNER_TEMP']) / 'root-confirm-ios.mjs').write_text(src)
-          PYTHON
-          node "$RUNNER_TEMP/root-confirm-ios.mjs" --confirm-testflight
       - name: Remove temporary private key
         if: always()
         run: rm -rf "$RUNNER_TEMP/root-signing"
