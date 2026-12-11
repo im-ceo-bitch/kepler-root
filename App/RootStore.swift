@@ -20,14 +20,44 @@ import UIKit
     @Published var treasuryAuthority: TreasuryAuthorityState = .notConnected
     @Published var status: RootStatus?
     @Published var audit: [RootAudit.Entry] = []
+    @Published private(set) var auditLastRefresh: Date?
     @Published private(set) var devices: RootDeviceList?
     @Published private(set) var managedSessions: [ManagedRootSession]?
     @Published private(set) var supportsManagedSessions = false
     @Published var account: RootAccount?
+    @Published private(set) var treasuryHistory: [RootTreasuryHistory.Entry]?
+    @Published private(set) var treasuryHistoryHasMore = false
     @Published var access: RootWalletAccess?
     @Published var lastRefresh: Date?
     @Published var balanceNotice: String?
     @Published private(set) var refreshing = false
+    @Published private(set) var dashboardHistory = RootDashboardHistory()
+    @Published private(set) var nodeHistory = RootNodeHistory()
+    private func recordDashboard(_ snapshot: RootStatus, at date: Date) {
+        guard let manifest = snapshot.manifest, snapshot.configured else { dashboardHistory.reset(); nodeHistory.reset(); return }
+        let nodes = snapshot.consensus?.nodes ?? []
+        let rpc = Set(nodes.map(\.id)) == Set(0..<4) ? RootDashboardHistory.meanRPC(nodes.map { node in
+            guard node.state == "responding", let rpc = node.status_rpc, rpc.error == nil else { return nil }
+            return rpc.elapsed_ms
+        }) : nil
+        let height = snapshot.consensus?.agreed == true ? snapshot.consensus?.common_height : nil
+        let identity = snapshot.server_id + ":" + manifest.genesis_hash
+        dashboardHistory.append(.init(date: date, height: height, rpcMilliseconds: rpc), network: identity)
+        var observations: [Int: RootNodeSample] = [:]
+        for index in 0..<4 {
+            let processes = snapshot.validators.filter { $0.id == index }
+            guard processes.count == 1, let process = processes.first, process.running, let pid = process.pid, pid > 0 else { continue }
+            let resources = (snapshot.resources ?? []).filter { $0.pid == pid && $0.name == "validator-\(index)" }
+            let resource = resources.count == 1 ? resources.first : nil
+            let matches = nodes.filter { $0.id == index }
+            let node = matches.count == 1 ? matches.first : nil
+            let rpc = node?.state == "responding" && node?.status_rpc?.error == nil ? node?.status_rpc?.elapsed_ms : nil
+            observations[index] = .init(date: date, pid: pid,
+                cpu: resource.flatMap { $0.cpu_pct.isFinite && $0.cpu_pct >= 0 ? $0.cpu_pct : nil },
+                rss: resource?.rss_bytes, rpc: rpc.flatMap { $0 >= 0 ? $0 : nil })
+        }
+        nodeHistory.append(observations, at: date, network: identity)
+    }
     private var key: Curve25519.Signing.PrivateKey?
     private var api: RootAPI?
     private var serverID = ""
@@ -71,8 +101,8 @@ import UIKit
         }
         devices = nil; managedSessions = nil; supportsManagedSessions = false
         epoch += 1; key = nil; api = nil; unlocked = false; connected = false
-        access = nil; account = nil; status = nil; audit = []; serverID = ""
-        lastRefresh = nil; notice = nil; balanceNotice = nil; error = nil; refreshing = false; refreshEpoch = nil
+        access = nil; account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false; status = nil; audit = []; auditLastRefresh = nil; serverID = ""
+        dashboardHistory.reset(); nodeHistory.reset(); lastRefresh = nil; notice = nil; balanceNotice = nil; error = nil; refreshing = false; refreshEpoch = nil
         rootAuthority = .locked
         if treasuryAuthority == .verified { treasuryAuthority = .connected }
     }
@@ -81,7 +111,7 @@ import UIKit
         devices = nil; managedSessions = nil; supportsManagedSessions = false
         epoch += 1
         api = nil; connected = false; access = nil
-        status = nil; account = nil; audit = []; lastRefresh = nil; notice = nil; balanceNotice = nil
+        status = nil; account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false; audit = []; auditLastRefresh = nil; dashboardHistory.reset(); nodeHistory.reset(); lastRefresh = nil; notice = nil; balanceNotice = nil
         serverID = ""; refreshing = false; refreshEpoch = nil
         if key != nil { rootAuthority = .unverified }
         if treasuryAuthority == .verified { treasuryAuthority = .connected }
@@ -101,7 +131,7 @@ import UIKit
             let snapshot = try await verifiedStatus(candidate, health: health, key: key, trusted: trusted, version: sessionEpoch)
             api = candidate; supportsManagedSessions = candidate.managedSessionID != nil; serverID = health.server_id; status = snapshot; connected = true; rootAuthority = .verified
             endpoint = candidate.origin.absoluteString
-            UserDefaults.standard.set(endpoint, forKey: "root.endpoint"); lastRefresh = Date()
+            UserDefaults.standard.set(endpoint, forKey: "root.endpoint"); let received = Date(); lastRefresh = received; recordDashboard(snapshot, at: received)
         } catch is RootSessionLost {
             if epoch == sessionEpoch { lock(); error = RootSessionLost().localizedDescription }
         } catch { if epoch == sessionEpoch { connected = false; self.error = error.localizedDescription } }
@@ -116,9 +146,10 @@ import UIKit
             guard epoch == sessionEpoch else { return }
             try RootNetworkTrust.verify(snapshot, serverID: serverID, trusted: trusted)
             // Publish the network result even if the independent treasury/audit routes fail.
-            if status?.manifest?.genesis_hash != snapshot.manifest?.genesis_hash || snapshot.consensus?.agreed != true { account = nil }
-            status = snapshot; connected = true; lastRefresh = Date()
+            if status?.manifest?.genesis_hash != snapshot.manifest?.genesis_hash || snapshot.consensus?.agreed != true { account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false }
+            status = snapshot; connected = true; let received = Date(); lastRefresh = received; recordDashboard(snapshot, at: received)
             balanceNotice = snapshot.configured ? "Получаем баланс…" : nil
+            treasuryHistory = nil; treasuryHistoryHasMore = false
             if snapshot.configured && snapshot.consensus?.agreed == true && snapshot.chain != nil {
                 do {
                     let treasury: RootTreasury = try await api.request(path: "/admin/treasury", key: key, serverID: serverID)
@@ -126,17 +157,22 @@ import UIKit
                     if let value = treasury.account, value.address == treasuryAddress,
                        value.height >= (snapshot.consensus?.common_height ?? 0) {
                         account = value; balanceNotice = nil
-                    } else { account = nil; balanceNotice = "Баланс не подтверждён текущим RPC." }
-                } catch { if epoch == sessionEpoch { account = nil; balanceNotice = "Не удалось получить баланс. Повтори обновление." } }
-            } else { account = nil; if snapshot.configured { balanceNotice = "Баланс доступен после согласования сети." } }
+                        if let history = treasury.history, let manifest = snapshot.manifest, let height = snapshot.consensus?.common_height,
+                           let page = history.confirmedPage(chain: manifest.chain_id, address: treasuryAddress, agreedHeight: height) {
+                            treasuryHistory = page
+                            treasuryHistoryHasMore = history.next_before_height != nil
+                        }
+                    } else { account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false; balanceNotice = "Баланс не подтверждён текущим RPC." }
+                } catch { if epoch == sessionEpoch { account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false; balanceNotice = "Не удалось получить баланс. Повтори обновление." } }
+            } else { account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false; if snapshot.configured { balanceNotice = "Баланс доступен после согласования сети." } }
             guard epoch == sessionEpoch else { return }
             if let history: RootAudit = try? await api.request(path: "/admin/audit", key: key, serverID: serverID) {
                 guard epoch == sessionEpoch else { return }
-                audit = history.entries
-            } else if epoch == sessionEpoch { audit = [] }
+                audit = history.entries; auditLastRefresh = Date()
+            } else if epoch == sessionEpoch { audit = []; auditLastRefresh = nil }
         } catch is RootSessionLost {
             if epoch == sessionEpoch { lock(); error = RootSessionLost().localizedDescription }
-        } catch { if epoch == sessionEpoch { connected = false; account = nil; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
+        } catch { if epoch == sessionEpoch { connected = false; dashboardHistory.reset(); nodeHistory.reset(); audit = []; auditLastRefresh = nil; account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
     }
     private func verifiedStatus(_ candidate: RootAPI, health: RootHealth, key: Curve25519.Signing.PrivateKey,
                                 trusted: TrustedDevnet, version: Int) async throws -> RootStatus {
@@ -275,7 +311,7 @@ import UIKit
         guard epoch == sessionEpoch, !Task.isCancelled else { throw CancellationError() }
         let snapshot = try await verifiedStatus(candidate, health: health, key: device, trusted: trusted, version: sessionEpoch)
         epoch += 1; key = device; publicKey = RootIdentity.publicKey(device); hasIdentity = true
-        api = candidate; supportsManagedSessions = candidate.managedSessionID != nil; serverID = health.server_id; status = snapshot; lastRefresh = Date()
+        api = candidate; supportsManagedSessions = candidate.managedSessionID != nil; serverID = health.server_id; status = snapshot; dashboardHistory.reset(); nodeHistory.reset(); let received = Date(); lastRefresh = received; recordDashboard(snapshot, at: received)
         endpoint = candidate.origin.absoluteString; UserDefaults.standard.set(endpoint, forKey: "root.endpoint")
         connected = true; unlocked = true; rootAuthority = .verified; error = nil
     }

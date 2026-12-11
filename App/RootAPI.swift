@@ -92,7 +92,17 @@ struct RootAudit: Decodable {
     let entries: [Entry]
 }
 struct RootAccount: Decodable { let address: String; let nonce: UInt64; let balances: [String: UInt64]; let height: UInt64 }
-struct RootTreasury: Decodable { let account: RootAccount? }
+struct RootTreasury: Decodable {
+    let account: RootAccount?
+    let history: RootTreasuryHistory?
+    private enum CodingKeys: String, CodingKey { case account, history }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        account = try container.decodeIfPresent(RootAccount.self, forKey: .account)
+        // Older or invalid history payloads must not invalidate a usable account response.
+        history = try? container.decode(RootTreasuryHistory.self, forKey: .history)
+    }
+}
 struct RootWalletAccess: Decodable { let token: String; let genesis_hash: String }
 struct RootAck: Decodable { let status: String; let id: String? }
 struct RootTreasuryProof: Decodable { let status: String; let address: String }

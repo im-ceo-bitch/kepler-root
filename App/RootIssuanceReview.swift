@@ -146,7 +146,7 @@ struct RootIssuanceReview: View {
                     LabeledContent("Резерв", value: "2 499 999 999,75 SPD")
                     LabeledContent("Награды", value: "15 лет · −10% в год")
                     LabeledContent("Комиссии", value: "90% / 10% / 0%")
-                    Text("Политика утверждена; Internal Mainnet не активирован. Вестинг, награды и распределение комиссий ещё не исполняются ядром.").font(.footnote)
+                    Text("Политика утверждена; Internal Mainnet не активирован. Исполнение в работающей основной сети не подтверждено.").font(.footnote)
                 }
                 if let c = candidate {
                     Section("Genesis") {

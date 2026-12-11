@@ -44,3 +44,38 @@ enum RootOperations {
         return amount > 0 && !overflow ? sum : nil
     }
 }
+
+
+/// In-memory, verified snapshots only. No persistence, new RPCs or authority decisions.
+struct RootDashboardSample: Equatable, Identifiable {
+    let date: Date
+    let height: UInt64?
+    let rpcMilliseconds: Double?
+    var id: Date { date }
+}
+
+struct RootDashboardHistory {
+    private(set) var samples: [RootDashboardSample] = []
+    private var network: String?
+    static let limit = 120
+    static let window: TimeInterval = 30 * 60
+
+    mutating func reset() { samples.removeAll(); network = nil }
+    mutating func append(_ sample: RootDashboardSample, network identity: String) {
+        if network != identity || (samples.last.map { sample.date <= $0.date } ?? false) {
+            reset()
+            network = identity
+        }
+        samples.removeAll { sample.date.timeIntervalSince($0.date) > Self.window }
+        samples.append(sample)
+        if samples.count > Self.limit { samples.removeFirst(samples.count - Self.limit) }
+    }
+
+    /// Require exactly four distinct successful validator status RPCs.
+    static func meanRPC(_ milliseconds: [Int?]) -> Double? {
+        guard milliseconds.count == 4 else { return nil }
+        let valid = milliseconds.compactMap { $0 }.filter { $0 >= 0 }
+        guard valid.count == 4 else { return nil }
+        return valid.reduce(0.0) { $0 + Double($1) } / 4.0
+    }
+}

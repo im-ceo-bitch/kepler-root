@@ -40,3 +40,41 @@ final class RootOperationsTests: XCTestCase {
         XCTAssertEqual(RootOperations.total(amount: 100, fee: 1), 101)
     }
 }
+
+final class RootDashboardHistoryTests: XCTestCase {
+    private let origin = Date(timeIntervalSince1970: 1000)
+    private func sample(_ offset: Double, height: UInt64? = 20, rpc: Double? = 5) -> RootDashboardSample {
+        .init(date: origin.addingTimeInterval(offset), height: height, rpcMilliseconds: rpc)
+    }
+    func testHistoryBoundAndWindow() {
+        var h = RootDashboardHistory()
+        for i in 0..<140 { h.append(sample(Double(i) * 8), network: "A") }
+        XCTAssertEqual(h.samples.count, 120)
+        XCTAssertEqual(h.samples.first?.date, sample(160).date)
+        h.append(sample(4000), network: "A")
+        XCTAssertEqual(h.samples, [sample(4000)])
+    }
+    func testResetOnNetworkChangeClockReversalAndLogout() {
+        var h = RootDashboardHistory()
+        h.append(sample(0), network: "A")
+        h.append(sample(8), network: "A")
+        h.append(sample(16), network: "B")
+        XCTAssertEqual(h.samples, [sample(16)])
+        h.append(sample(4), network: "B")
+        XCTAssertEqual(h.samples, [sample(4)])
+        h.reset()
+        XCTAssertTrue(h.samples.isEmpty)
+    }
+    func testMissingSamplesNeverBecomeZeros() {
+        var h = RootDashboardHistory()
+        let unavailable = sample(0, height: nil, rpc: nil)
+        h.append(unavailable, network: "A")
+        XCTAssertNil(h.samples.last?.height)
+        XCTAssertNil(h.samples.last?.rpcMilliseconds)
+        XCTAssertEqual(RootDashboardHistory.meanRPC([1, 2, 3, 4]), 2.5)
+        XCTAssertEqual(RootDashboardHistory.meanRPC([0, 0, 0, 0]), 0)
+        XCTAssertNil(RootDashboardHistory.meanRPC([1, 2, 3, nil]))
+        XCTAssertNil(RootDashboardHistory.meanRPC([1, 2, 3, -1]))
+        XCTAssertNil(RootDashboardHistory.meanRPC([1, 2, 3]))
+    }
+}
