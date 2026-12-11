@@ -11,6 +11,8 @@
     "docs/INTERNAL_MAINNET_BLOCK02_SECURITY.md": "86c4def7223e6510378e39297389c8d44a72b8cf2dce98694bcd21f1e2a2ceb2",
     "docs/INTERNAL_MAINNET_BLOCK02_START.md": "3a1c86828524f6721cf52532ee5fe85d5f2a02d9ff37702ec3cde66f9d975d17",
     "docs/INTERNAL_MAINNET_STAGE2.md": "6b181938f09c5ba0af4414876300a7eab04fcd5024693b7c79238a95825522fd",
+    "docs/MAINNET-REHEARSAL-LEGACY-SHA256.txt": "1e920ba1bd85247972c0de4ebbec7ce28e129e7fba04f1d20f0c5084092accec",
+    "docs/MAINNET_BASELINE_HOTFIX_20261211.md": "8035ebd27174ceba7f031c4bc38ab39fd60e4ebcb4844f9df740d0f005495f49",
     "docs/MONETARY_POLICY_1.0.json": "c2c6cdd3a3904f01d0e0eb95778d567e38adc587d78a2f2e4306ce7e937361a0",
     "docs/TESTNET_RELEASE_GATES_20261124.md": "14f501ae2906a6b874f857e9b2af070af2ca153b40f8dceb1d09f2f604dea5ff",
     "gateway/block3_wallet_smoke.py": "fafdf633622af0de87de66e66a22ecd03b57a260aa2b252fa1cddbff62a0fa41",
@@ -93,6 +95,7 @@
     "testnet/security_rehearsal.py": "19c238294f2956ab64ba82fb0d5e372adb8836b9e4abbcf246da544410226563",
     "testnet/tests/test_acceptance.py": "ceedada58ab9501b20c51d19593b1a70f02553b12b1bd1f1725f5cbe99089878",
     "testnet/tests/test_local_testnet.py": "d952b8ffb7791097af9d3da7fb9be417dd3321afa2a41fb772257919fb988b6b",
+    "testnet/tests/test_mainnet_baseline.py": "1e13c6c0da9b840dcf03f2e8a6e241c216924d706a0abbd0f895f9aa558d289c",
     "testnet/tests/test_monetary_engine.py": "0fe5a0a4728a68831db03882f5bdc81a14ba3e8418d81189147b1e21c74913e4",
     "testnet/tests/test_monetary_policy.py": "1082457b971cae5bca8230dd5467e7272042cd50b07cefe18d8dce0e6323f45c",
     "testnet/tests/test_monetary_replay.py": "355d3ef61b5946ede0378d95a9e1dc9bfa4a05a882e07bab40571accdd65448c",
@@ -131,7 +134,7 @@
     "tools/bft_quorum_model.py": "0724e78dc0cee3375e92fac8e643c64cee82f0b4de1ca247928d888cc71decb7",
     "tools/bft_reactor_model.py": "b5a417ceb130e5051b69f1fb7671ed3fbdc251a46b4536a9d709a8e8e0e553c7",
     "tools/block1_core_gate.py": "1ed411cc56d064e82c7be4aeed71958c1f9e99f1f899b4c82c87944d7dc0a89c",
-    "tools/block1_release_gate.py": "665f7b4ad2f6512f5bf0dd250c0ba76d5c03963dbfc707d26684d52485eb27de",
+    "tools/block1_release_gate.py": "284017b9aeee8b6511fa82ee298267e2c00e3d118ab27ecb1585ff0e33e3af0f",
     "tools/block2_reference_requirements.txt": "1098842b28612feff254a2e593ce83ef853d30d8829005acb764c3a96fd00689",
     "tools/four_receivers_smoke.py": "990cf95f8a78a3dd70de64811f3c8a1741e5a79d96cedad592052872468b51d6"
   }

@@ -14,7 +14,8 @@ import re
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = 'docs/BLOCK_01_SHA256.txt'
+HISTORICAL_MANIFEST = 'docs/BLOCK_01_SHA256.txt'
+MANIFEST = 'docs/MAINNET-REHEARSAL-LEGACY-SHA256.txt'
 EXPECTED_VERSION = '0.5.2'
 # Explicitly evolving Block 2 modules: verified by Cargo tests after rustfmt,
 # never by a stale pre-rustfmt SHA256. Original Block 1 files remain frozen.
@@ -29,6 +30,16 @@ BLOCK2_OWNED = frozenset({
     'tests/bft_native_certified_process.rs',
     'tests/bft_native_multiheight_process.rs',
 })
+# Root embeds a distinct research Engine. Do not import Blockchain's newer
+# Identity/Messenger modules into this snapshot. These are its exact M-01 paths.
+MAINNET_EVOLVED_LEGACY = frozenset({'src/ledger.rs', 'src/storage.rs'})
+MAINNET_NEW_RUST = frozenset({
+    'src/monetary_engine.rs', 'src/monetary_policy.rs',
+    'src/security_evidence.rs', 'src/security_rehearsal.rs',
+    'tests/mainnet_domain_guard.rs',
+})
+GATE_PATH = 'tools/block1_release_gate.py'
+REVIEWED_PATHS = BLOCK2_OWNED | MAINNET_EVOLVED_LEGACY | MAINNET_NEW_RUST
 VALID_LINE = re.compile(r'([a-f0-9]{64})  ([A-Za-z0-9_./-]+)')
 
 
@@ -42,17 +53,16 @@ def required_paths(root: Path) -> set[str]:
                    'docs/THREAT_MODEL.md', 'docs/SPIDERBFT.md',
                    'docs/SPIDERBFT_PHASE2_DESIGN_V051.md',
                    'docs/SPIDERBFT_PHASE2_V052.md'})
-    for name in BLOCK2_OWNED:
+    for name in REVIEWED_PATHS:
         source = root / name
         if not source.is_file() or source.is_symlink():
-            raise AssertionError(f'missing or unsafe Block 2 source: {name}')
-    return result - BLOCK2_OWNED
+            raise AssertionError(f'missing or unsafe reviewed source: {name}')
+    return result - REVIEWED_PATHS
 
 
-def verify(root: Path = ROOT) -> None:
-    actual_paths = required_paths(root)
-    assert actual_paths, 'empty source set'
-    digest_file = root / MANIFEST
+def read_manifest(digest_file: Path) -> dict[str, str]:
+    if not digest_file.is_file() or digest_file.is_symlink():
+        raise AssertionError(f'missing or unsafe manifest: {digest_file.name}')
     parsed: dict[str, str] = {}
     for line in digest_file.read_text(encoding='utf-8').splitlines():
         if not line or line.startswith('#'):
@@ -67,6 +77,21 @@ def verify(root: Path = ROOT) -> None:
         if path in parsed:
             raise AssertionError(f'duplicate baseline entry: {path}')
         parsed[path] = sha
+    return parsed
+
+
+def verify(root: Path = ROOT) -> None:
+    actual_paths = required_paths(root)
+    if not actual_paths:
+        raise AssertionError('empty source set')
+    historical = read_manifest(root / HISTORICAL_MANIFEST)
+    parsed = read_manifest(root / MANIFEST)
+    if not (MAINNET_EVOLVED_LEGACY | {GATE_PATH}) <= historical.keys():
+        raise AssertionError('historical baseline missing evolved legacy paths')
+    expected_legacy = {name: sha for name, sha in historical.items()
+                       if name not in MAINNET_EVOLVED_LEGACY | {GATE_PATH}}
+    if {name: sha for name, sha in parsed.items() if name != GATE_PATH} != expected_legacy:
+        raise AssertionError('Mainnet baseline must preserve all remaining historical digests')
     if actual_paths != set(parsed):
         missing = sorted(actual_paths - parsed.keys())
         stale = sorted(parsed.keys() - actual_paths)
