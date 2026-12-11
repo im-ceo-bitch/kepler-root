@@ -62,6 +62,24 @@ final class RootTests: XCTestCase {
         }
     }
 
+    func testMainnetWalletAndEconomyContractFailsClosed() throws {
+        let base: [String: Any] = ["schema": 1, "status": "blocked", "monetary_policy": "M-01",
+                                   "controller_network": "DEVNET", "live_issuance_authorized": false,
+                                   "blockers": ["mainnet_wallet_and_runtime"]]
+        let wallet: [String: Any] = ["status": "blocked", "chain_id": NSNull(), "live_balance_available": false, "transfer_enabled": false]
+        let economy: [String: Any] = ["asset": "SPD", "decimals": 9,
+            "max_supply_atomic": "9999999999000000000", "planned_genesis_atomic": "7499999999250000000",
+            "planned_reward_reserve_atomic": "2499999999750000000", "live_issued_atomic": NSNull()]
+        func decode(_ w: [String: Any], _ e: [String: Any]) throws -> RootMainnetReadiness {
+            var payload = base; payload["wallet"] = w; payload["economy"] = e
+            return try JSONDecoder().decode(RootMainnetReadiness.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        XCTAssertTrue(try decode(wallet, economy).hasVerifiedBlockedContract)
+        XCTAssertFalse(try decode(wallet.merging(["transfer_enabled": true]) { _, b in b }, economy).isRecognizedBlocked)
+        XCTAssertFalse(try decode(wallet, economy.merging(["live_issued_atomic": "0"]) { _, b in b }).isRecognizedBlocked)
+        XCTAssertFalse(try decode(wallet, economy.merging(["max_supply_atomic": "1"]) { _, b in b }).isRecognizedBlocked)
+    }
+
     func testTreasuryReceiptRequiresMatchingTransactionID() throws {
         let body = Data("{\"status\":\"queued_not_finalized\",\"id\":\"abc\"}".utf8)
         let ack = try JSONDecoder().decode(RootAck.self, from: body)
@@ -76,4 +94,12 @@ final class RootTests: XCTestCase {
         XCTAssertNoThrow(try RootAPI(origin: "https://root.example.com"))
         XCTAssertNoThrow(try RootAPI(origin: "http://127.0.0.1:29100"))
     }
+    func testOfflineAccountAtomicFormatting() {
+        XCTAssertEqual(RootOfflineAccountReview.spd("9999999999000000000"), "9999999999.000000000 SPD")
+        XCTAssertEqual(RootOfflineAccountReview.spd("1"), "0.000000001 SPD")
+        XCTAssertNil(RootOfflineAccountReview.atomic("18446744073709551616"))
+        XCTAssertNil(RootOfflineAccountReview.atomic("0001"))
+        XCTAssertNil(RootOfflineAccountReview.atomic("-1"))
+    }
+
 }

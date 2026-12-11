@@ -20,18 +20,6 @@ class ServiceTests(unittest.TestCase):
   key=kwargs.get('key',self.key);stamp=str(kwargs.get('stamp',int(time.time())));nonce=kwargs.get('nonce',secrets.token_hex(16))
   msg=preimage(kwargs.get('server',self.root.server_id),stamp,nonce,method,path,body)
   return {'X-Root-Key':public(key),'X-Root-Time':stamp,'X-Root-Nonce':nonce,'X-Root-Signature':key.sign(msg).hex()}
- def test_explorer_and_audit_signed_read_routes(self):
-  for path in ['/admin/explorer/blocks/latest','/admin/audit/before/100']:
-   self.assertEqual(self.root.authorize(self.headers(path=path),'GET',path,b''),public(self.key))
-   with self.assertRaises(Rejected):self.root.authorize(self.headers(path=path,key=Ed25519PrivateKey.generate()),'GET',path,b'')
-   with self.assertRaises(Rejected):self.root.handle('POST',path,b'{}',actor=public(self.key))
-  for i in range(105):self.root.log('test/read',str(i))
-  latest=self.root.handle('GET','/admin/audit',b'',actor=public(self.key))
-  self.assertEqual(len(latest['entries']),100)
-  old=self.root.handle('GET','/admin/audit/before/'+str(latest['next_before_id']),b'',actor=public(self.key))
-  self.assertEqual(len(old['entries']),5)
-  self.assertIsNone(old['next_before_id'])
-  self.assertFalse(set(x['id'] for x in latest['entries']) & set(x['id'] for x in old['entries']))
  def test_valid_signature_and_persistent_replay_protection(self):
   h=self.headers();self.root.authorize(h,'GET','/admin/status',b'')
   with self.assertRaises(Rejected):self.root.authorize(h,'GET','/admin/status',b'')
@@ -148,11 +136,19 @@ class ServiceTests(unittest.TestCase):
  def test_mainnet_readiness_is_blocked_even_for_existing_devnet(self):
   for configured in (False,True):
    if configured:self.create()
-   info=self.root.status()['mainnet_readiness']
+   snapshot=self.root.status()
+   self.assertIsNone(snapshot['mainnet_account_review'])
+   info=snapshot['mainnet_readiness']
    self.assertEqual(info['controller_network'],'DEVNET')
    self.assertEqual(info['status'],'blocked')
    self.assertIs(info['live_issuance_authorized'],False)
    self.assertIn('consensus_monetary_integration',info['blockers'])
+   self.assertIn('cross_round_lock_transfer_and_pacemaker',info['blockers'])
+   self.assertIn('permanent_genesis_custody_and_approval',info['blockers'])
+   self.assertIsNone(info['wallet']['chain_id']);self.assertIs(info['wallet']['transfer_enabled'],False)
+   self.assertIs(info['wallet']['live_balance_available'],False)
+   self.assertIsNone(info['economy']['live_issued_atomic'])
+   self.assertEqual(int(info['economy']['planned_genesis_atomic'])+int(info['economy']['planned_reward_reserve_atomic']),int(info['economy']['max_supply_atomic']))
  def test_wallet_notification_subscription_requires_bearer_and_wallet_signature(self):
   from notifications import wallet_message
   self.create();self.root.desired_running=True;m=self.root.manifest();token=(self.root.network/'gateway.token').read_text().strip()

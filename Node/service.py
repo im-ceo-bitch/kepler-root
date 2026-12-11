@@ -8,10 +8,11 @@ import argparse, hashlib, hmac, json, os, re, secrets, shutil, signal, sqlite3, 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
-from consensus import snapshot, read_all, read_all_detailed, receipt_state, FINALITY, CHAIN, height
+from consensus import snapshot, read_all, read_all_detailed, receipt_state
 from notifications import Notifications, UnavailableNotifications, WALLET_PATHS, validate_subscription, TOKEN, ENV
 from supervisor import last_network_exit, sample_processes
 from mainnet_readiness import readiness as mainnet_readiness
+from mainnet_account_review import load_review
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives import serialization
 
@@ -54,11 +55,7 @@ TREASURY_ROUTES=frozenset({
     ('POST','/admin/treasury/retry'),      # re-delivers ONLY an already treasury-signed transfer (re-verified)
     ('POST','/admin/treasury/authority'),  # proof of treasury key possession (no state change)
 })
-EXPLORER_ROUTE=re.compile(r"/admin/explorer/(?:blocks/(?:latest|[1-9][0-9]{0,19})|transactions/[0-9a-f]{64}|accounts/spider1[023456789acdefghjklmnpqrstuvwxyz]{38}(?:/history/(?:latest|[1-9][0-9]{0,19}))?)")
-AUDIT_ROUTE=re.compile(r"/admin/audit/before/[1-9][0-9]{0,18}")
-
 def route_authority(method,path):
-    if method=="GET" and (EXPLORER_ROUTE.fullmatch(path) or AUDIT_ROUTE.fullmatch(path)):return "admin"
     if (method,path) in TREASURY_ROUTES:return 'treasury'
     if (method,path) in ADMIN_ROUTES:return 'admin'
     return None
@@ -297,6 +294,7 @@ class RootService:
         return {'consensus':consensus,'pending':pending,'server_id':self.server_id,'configured':bool(manifest),'manifest':manifest,'chain':chain,
                 'validators':live,
                 'mainnet_readiness':mainnet_readiness(),
+                'mainnet_account_review':load_review(self.home),
                 'gateway_running':gateway,'desired_running':self.desired_running,
                 'lifecycle_version':1,'lifecycle':lifecycle,'auto_start':self.auto_marker.is_file(),
                 'restart_pending':self.restart_pending,'lifecycle_error':self.lifecycle_error,
@@ -667,68 +665,6 @@ class RootService:
                 # Never restart a signer or stop the HTTP service because monitoring failed.
                 self.notifications.last_error='monitor_cycle_failed'
 
-    def explorer(self,path):
-        # All reads are bounded, loopback-only and authenticated by the existing Root route.
-        # This is a Devnet diagnostic view, not a new consensus/finality verifier.
-        m=self.manifest()
-        if not m or not self.desired_running or self.stopping:raise Rejected('network_not_running',503)
-        health=self.consensus()
-        common=health.get('common_height')
-        if health.get('state')!='agreed' or not height(common) or not common:raise Rejected('explorer_consensus_unavailable',503)
-        parts=path.split('/')[3:]
-        def all_reads(route):
-            values=read_all(route)
-            if len(values)!=4 or any(not isinstance(v,dict) for v in values):raise Rejected('explorer_read_unavailable',503)
-            return values
-        def block_at(h):
-            if not 0<h<=common:raise Rejected('explorer_height_outside_checkpoint',409)
-            blocks=all_reads(f'/v1/blocks/{h}')
-            for response in blocks:
-                b=response['block']
-                if response['finality']!=FINALITY or type(b['height']) is not int or b['height']!=h:raise ValueError('block height')
-                self.verify_block(b,genesis_hash=m['genesis_hash'])
-            first=blocks[0]['block']
-            if any(v['block']!=first for v in blocks) or (h==common and first['hash']!=health['block_hash']):raise Rejected('explorer_evidence_mismatch',409)
-            return {'height':h,'hash':first['hash'],'prev_hash':first['prev_hash'],'state_root':first['state_root'],'transactions_root':first['transactions_root'],'timestamp_ms':first['timestamp_ms'],'transactions':[{'id':self.transaction_id(t),'payload':t['payload']} for t in first['transactions']]}
-        try:
-            envelope={'chain_id':CHAIN,'genesis_hash':m['genesis_hash'],'checkpoint':common,'finality':FINALITY}
-            if parts[0]=='blocks':
-                h=common if parts[1]=='latest' else int(parts[1]);envelope['block']=block_at(h)
-            elif parts[0]=='transactions':
-                txid=parts[1];proofs=all_reads('/v1/transactions/'+txid+'/status')
-                if any(v.get('id')!=txid or v.get('chain_id')!=CHAIN for v in proofs):raise ValueError('transaction identity')
-                if all(v.get('finalized') is False for v in proofs):envelope['not_found']=True
-                else:
-                    if not all(v.get('finalized') is True for v in proofs):raise Rejected('explorer_evidence_mismatch',409)
-                    h=proofs[0]['height']
-                    if not height(h) or not all(v.get('height')==h and v.get('block_hash')==proofs[0]['block_hash'] for v in proofs):raise ValueError('receipt mismatch')
-                    b=block_at(h)
-                    if b['hash']!=proofs[0]['block_hash'] or txid not in [t['id'] for t in b['transactions']]:raise ValueError('receipt not in block')
-                    envelope['block']=b
-            elif len(parts)==2:
-                address=parts[1];accounts=all_reads('/v1/accounts/'+address);a=accounts[0]
-                # Account balances are comparable only at the same checkpoint.
-                if any(v!=a for v in accounts) or a.get('height')!=common or a.get('chain_id')!=CHAIN or a.get('address')!=address or a.get('finality')!=FINALITY:raise Rejected('explorer_account_checkpoint_unavailable',409)
-                envelope['account']={k:a[k] for k in ('address','height','nonce','balances')}
-            else:
-                address=parts[1];cursor=common if parts[3]=='latest' else int(parts[3])
-                if not 0<cursor<=common:raise Rejected('explorer_height_outside_checkpoint',409)
-                pages=all_reads(f'/v1/accounts/{address}/transactions/{cursor}')
-                earliest=max(1,cursor-19);next_cursor=earliest-1 or None
-                rows=pages[0]['transactions']
-                if not isinstance(rows,list) or len(rows)>2560:raise ValueError('history limit')
-                for page in pages:
-                    if page.get('chain_id')!=CHAIN or page.get('account')!=address or page.get('finality')!=FINALITY or not height(page.get('tip_height')) or page['tip_height']<cursor or page.get('next_before_height')!=next_cursor or page.get('transactions')!=rows:raise Rejected('explorer_evidence_mismatch',409)
-                ids=set()
-                for row in rows:
-                    payload=row['transaction']['payload'];tid=row['id']
-                    if tid in ids or self.transaction_id(row['transaction'])!=tid or not height(row['height']) or not earliest<=row['height']<=cursor or not HEX64.fullmatch(row['block_hash']) or row['status']!='included_in_verified_devnet_block' or address not in (payload['sender'],payload['recipient']):raise ValueError('history evidence')
-                    ids.add(tid)
-                envelope['history']={'chain_id':CHAIN,'account':address,'finality':FINALITY,'transactions':rows,'next_before_height':next_cursor,'tip_height':common}
-            if len(encoded(envelope))>1_500_000:raise Rejected('explorer_response_too_large',413)
-            return envelope
-        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):raise Rejected('explorer_invalid_evidence',502)
-
     def handle(self,method,path,body,actor=None,session=None):
         with self.lock:
             if self.monitor_stop.is_set():raise Rejected('service_shutting_down',503)
@@ -748,12 +684,9 @@ class RootService:
             if method=='POST' and path in ('/admin/notifications/register','/admin/notifications/unregister'):
                 if set(b)!= {'device_token','environment'} or not isinstance(b['device_token'],str) or not TOKEN.fullmatch(b['device_token']) or b['environment'] not in ENV:raise Rejected('invalid_subscription')
                 return self.notifications.subscribe('root',actor or self.owner,b['device_token'],b['environment'],'',0,path.rsplit('/',1)[1])
-            if method=='GET' and EXPLORER_ROUTE.fullmatch(path):return self.explorer(path)
-            if method=='GET' and (path=='/admin/audit' or AUDIT_ROUTE.fullmatch(path)):
-                before=int(path.rsplit('/',1)[1]) if path!='/admin/audit' else None
-                if before is not None and before>2**63-1:raise Rejected('invalid_audit_cursor')
-                rows=(self.db.execute('SELECT id,at,action,result FROM audit ORDER BY id DESC LIMIT 101') if before is None else self.db.execute('SELECT id,at,action,result FROM audit WHERE id < ? ORDER BY id DESC LIMIT 101',(before,))).fetchall()
-                return {'entries':[dict(zip(['id','at','action','result'],r)) for r in rows[:100]],'next_before_id':rows[99][0] if len(rows)>100 else None}
+            if method=='GET' and path=='/admin/audit':
+                rows=self.db.execute('SELECT id,at,action,result FROM audit ORDER BY id DESC LIMIT 100').fetchall()
+                return {'entries':[dict(zip(['id','at','action','result'],r)) for r in rows]}
             if method=='GET' and path=='/admin/treasury':
                 m=self.manifest()
                 if not m:raise Rejected('create_network_first',409)

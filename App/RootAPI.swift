@@ -66,10 +66,89 @@ struct RootMainnetReadiness: Decodable {
     let controller_network: String
     let live_issuance_authorized: Bool
     let blockers: [String]
+    struct Wallet: Decodable {
+        let status: String; let chain_id: String?
+        let live_balance_available: Bool; let transfer_enabled: Bool
+        var isBlocked: Bool { status == "blocked" && chain_id == nil && !live_balance_available && !transfer_enabled }
+    }
+    struct Economy: Decodable {
+        let asset: String; let decimals: Int
+        let max_supply_atomic: String; let planned_genesis_atomic: String
+        let planned_reward_reserve_atomic: String; let live_issued_atomic: String?
+        var matchesPolicy: Bool {
+            asset == "SPD" && decimals == 9 && max_supply_atomic == "9999999999000000000" &&
+            planned_genesis_atomic == "7499999999250000000" && planned_reward_reserve_atomic == "2499999999750000000" && live_issued_atomic == nil
+        }
+    }
+    var wallet: Wallet? = nil
+    var economy: Economy? = nil
+    var hasVerifiedBlockedContract: Bool { isRecognizedBlocked && wallet?.isBlocked == true && economy?.matchesPolicy == true }
 
     var isRecognizedBlocked: Bool {
         schema == 1 && status == "blocked" && monetary_policy == "M-01" &&
-        controller_network == "DEVNET" && !live_issuance_authorized && !blockers.isEmpty
+        controller_network == "DEVNET" && !live_issuance_authorized && !blockers.isEmpty &&
+        (wallet?.isBlocked ?? true) && (economy?.matchesPolicy ?? true)
+    }
+}
+// This report is published by the trusted local operator, not a live RPC.
+// Never pass its balance to RootAccount, transfer forms, or network controls.
+struct RootOfflineAccountReview: Decodable {
+    struct Checkpoint: Decodable {
+        let chain_id: String; let genesis_hash: String; let height: UInt64
+        let tip: String; let state_root: String
+        var isValid: Bool {
+            chain_id.hasPrefix("spider-mainnet-v1-") &&
+            RootOfflineAccountReview.isHash(String(chain_id.dropFirst("spider-mainnet-v1-".count))) &&
+            height <= 1024 && [genesis_hash, tip, state_root].allSatisfy(RootOfflineAccountReview.isHash)
+        }
+    }
+    struct View: Decodable {
+        let schema: Int; let status: String; let asset: String; let decimals: Int
+        let checkpoint: Checkpoint; let address: String; let timestamp_ms: String
+        let balance_atomic: String; let vesting_locked_atomic: String; let bonded_atomic: String
+        let model_available_atomic: String; let nonce: String; let issued_atomic: String
+        let unpaid_reward_pool_atomic: String; let max_supply_atomic: String
+        let live_issuance_authorized: Bool; let transfer_enabled: Bool; let live_balance_available: Bool
+        var isValid: Bool {
+            guard schema == 1, ["OFFLINE_SECURED_REHEARSAL_ONLY", "OFFLINE_SIGNED_FUNDED_REHEARSAL_ONLY"].contains(status), asset == "SPD", decimals == 9,
+                  !live_issuance_authorized, !transfer_enabled, !live_balance_available, checkpoint.isValid,
+                  address.range(of: "^spider1[023456789acdefghjklmnpqrstuvwxyz]{38}$", options: .regularExpression) != nil,
+                  let time = RootOfflineAccountReview.atomic(timestamp_ms), time > 0,
+                  RootOfflineAccountReview.atomic(nonce) != nil,
+                  let balance = RootOfflineAccountReview.atomic(balance_atomic),
+                  let vesting = RootOfflineAccountReview.atomic(vesting_locked_atomic),
+                  let bonded = RootOfflineAccountReview.atomic(bonded_atomic),
+                  let available = RootOfflineAccountReview.atomic(model_available_atomic),
+                  let issued = RootOfflineAccountReview.atomic(issued_atomic),
+                  let reserve = RootOfflineAccountReview.atomic(unpaid_reward_pool_atomic),
+                  max_supply_atomic == "9999999999000000000",
+                  issued >= 7_499_999_999_250_000_000, issued <= 9_999_999_999_000_000_000,
+                  reserve <= issued - 7_499_999_999_250_000_000,
+                  balance <= issued - reserve, vesting <= balance, bonded <= balance - vesting else { return false }
+            return available == balance - vesting - bonded
+        }
+    }
+    let schema: Int; let mode: String; let published_at: UInt64; let verifier_sha256: String
+    let input_sha256: [String: String]; let view: View
+    static func isHash(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    static func atomic(_ value: String) -> UInt64? {
+        guard !value.isEmpty, value.utf8.count <= 20, value.utf8.allSatisfy({ (48...57).contains($0) }),
+              value == "0" || value.first != "0" else { return nil }
+        return UInt64(value)
+    }
+    static func spd(_ value: String) -> String {
+        guard let n = atomic(value) else { return "—" }
+        let fraction = String(n % 1_000_000_000)
+        let padded = String(repeating: "0", count: 9 - fraction.count) + fraction
+        return String(n / 1_000_000_000) + "." + padded + " SPD"
+    }
+    var isValid: Bool {
+        schema == 1 && ((mode == "LEGACY_SECURED_REHEARSAL_ONLY" && view.status == "OFFLINE_SECURED_REHEARSAL_ONLY") ||
+                        (mode == "SIGNED_FUNDED_REHEARSAL_ONLY" && view.status == "OFFLINE_SIGNED_FUNDED_REHEARSAL_ONLY")) && published_at > 0 && published_at <= 9_007_199_254_740_991 &&
+        Self.isHash(verifier_sha256) && Set(input_sha256.keys) == Set(["candidate", "proofs", "policy", "history", "checkpoint"]) &&
+        input_sha256.values.allSatisfy(Self.isHash) && view.isValid
     }
 }
 struct RootStatus: Decodable {
@@ -78,6 +157,7 @@ struct RootStatus: Decodable {
     let server_id: String; let configured: Bool; let manifest: RootManifest?; let chain: RootChain?
     let validators: [RootValidator]; let gateway_running: Bool; let desired_running: Bool; let free_bytes: UInt64
     var mainnet_readiness: RootMainnetReadiness? = nil
+    var mainnet_account_review: RootOfflineAccountReview? = nil
     var notifications: RootNotificationStatus? = nil
     var resources: [RootResourceSample]? = nil
     var lifecycle_version: Int? = nil
@@ -92,17 +172,7 @@ struct RootAudit: Decodable {
     let entries: [Entry]
 }
 struct RootAccount: Decodable { let address: String; let nonce: UInt64; let balances: [String: UInt64]; let height: UInt64 }
-struct RootTreasury: Decodable {
-    let account: RootAccount?
-    let history: RootTreasuryHistory?
-    private enum CodingKeys: String, CodingKey { case account, history }
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        account = try container.decodeIfPresent(RootAccount.self, forKey: .account)
-        // Older or invalid history payloads must not invalidate a usable account response.
-        history = try? container.decode(RootTreasuryHistory.self, forKey: .history)
-    }
-}
+struct RootTreasury: Decodable { let account: RootAccount? }
 struct RootWalletAccess: Decodable { let token: String; let genesis_hash: String }
 struct RootAck: Decodable { let status: String; let id: String? }
 struct RootTreasuryProof: Decodable { let status: String; let address: String }
@@ -221,33 +291,4 @@ final class RootAPI {
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
-}
-
-// Block 05: read-only, bounded explorer response from the authenticated controller.
-struct RootExplorerResponse: Decodable {
-    struct Block: Decodable {
-        struct Transaction: Decodable, Identifiable {
-            let id: String
-            let payload: RootTreasuryHistory.Entry.Signed.Payload
-        }
-        let height: UInt64
-        let hash: String
-        let prev_hash: String
-        let state_root: String
-        let transactions_root: String
-        let timestamp_ms: UInt64
-        let transactions: [Transaction]
-    }
-    let chain_id: String
-    let genesis_hash: String
-    let checkpoint: UInt64
-    let finality: String
-    let block: Block?
-    let account: RootAccount?
-    let history: RootTreasuryHistory?
-    let not_found: Bool?
-}
-struct RootAuditPage: Decodable {
-    let entries: [RootAudit.Entry]
-    let next_before_id: Int?
 }

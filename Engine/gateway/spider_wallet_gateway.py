@@ -36,6 +36,15 @@ TX_STATUS = re.compile(r"^/v1/transactions/([a-f0-9]{64})/status$")
 BLOCK = re.compile(r"^/v1/blocks/([1-9][0-9]*)$")
 NOTIFICATION_PATHS = frozenset(("/v1/notifications/register", "/v1/notifications/unregister"))
 READ_PATHS = frozenset(("/v1/status", "/v1/assets", "/v1/fees"))
+CAPABILITIES_PATH = "/v1/network-capabilities"
+
+
+def network_capabilities():
+    # Local contract, not a health check, not an upstream proxy, never an activation flag.
+    return {"schema": 1, "served_network": "DEVNET", "served_chain_id": "spider-devnet-1",
+            "mainnet": {"policy": "M-01", "status": "blocked", "chain_id": None,
+                        "live_balance_available": False, "transfer_enabled": False,
+                        "live_issuance_authorized": False}, "real_spd": False}
 FIELDS = ("chain_id", "sender", "recipient", "asset_id", "amount", "nonce", "gas_limit", "max_fee_per_gas", "expiry_height")
 UINT64_MAX = 2**64 - 1
 BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -306,6 +315,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path)
         raw = path.path
+        if self.path == CAPABILITIES_PATH:
+            self.reply(200, network_capabilities())
+            return
         if path.query or path.fragment or not (raw in READ_PATHS or ACCOUNT.fullmatch(raw) or TX_STATUS.fullmatch(raw) or BLOCK.fullmatch(raw)):
             self.reply(404, {"error": "route not available"})
             return
