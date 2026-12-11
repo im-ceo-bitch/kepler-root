@@ -222,3 +222,32 @@ final class RootAPI {
         return try JSONDecoder().decode(T.self, from: data)
     }
 }
+
+// Block 05: read-only, bounded explorer response from the authenticated controller.
+struct RootExplorerResponse: Decodable {
+    struct Block: Decodable {
+        struct Transaction: Decodable, Identifiable {
+            let id: String
+            let payload: RootTreasuryHistory.Entry.Signed.Payload
+        }
+        let height: UInt64
+        let hash: String
+        let prev_hash: String
+        let state_root: String
+        let transactions_root: String
+        let timestamp_ms: UInt64
+        let transactions: [Transaction]
+    }
+    let chain_id: String
+    let genesis_hash: String
+    let checkpoint: UInt64
+    let finality: String
+    let block: Block?
+    let account: RootAccount?
+    let history: RootTreasuryHistory?
+    let not_found: Bool?
+}
+struct RootAuditPage: Decodable {
+    let entries: [RootAudit.Entry]
+    let next_before_id: Int?
+}

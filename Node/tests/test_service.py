@@ -20,6 +20,18 @@ class ServiceTests(unittest.TestCase):
   key=kwargs.get('key',self.key);stamp=str(kwargs.get('stamp',int(time.time())));nonce=kwargs.get('nonce',secrets.token_hex(16))
   msg=preimage(kwargs.get('server',self.root.server_id),stamp,nonce,method,path,body)
   return {'X-Root-Key':public(key),'X-Root-Time':stamp,'X-Root-Nonce':nonce,'X-Root-Signature':key.sign(msg).hex()}
+ def test_explorer_and_audit_signed_read_routes(self):
+  for path in ['/admin/explorer/blocks/latest','/admin/audit/before/100']:
+   self.assertEqual(self.root.authorize(self.headers(path=path),'GET',path,b''),public(self.key))
+   with self.assertRaises(Rejected):self.root.authorize(self.headers(path=path,key=Ed25519PrivateKey.generate()),'GET',path,b'')
+   with self.assertRaises(Rejected):self.root.handle('POST',path,b'{}',actor=public(self.key))
+  for i in range(105):self.root.log('test/read',str(i))
+  latest=self.root.handle('GET','/admin/audit',b'',actor=public(self.key))
+  self.assertEqual(len(latest['entries']),100)
+  old=self.root.handle('GET','/admin/audit/before/'+str(latest['next_before_id']),b'',actor=public(self.key))
+  self.assertEqual(len(old['entries']),5)
+  self.assertIsNone(old['next_before_id'])
+  self.assertFalse(set(x['id'] for x in latest['entries']) & set(x['id'] for x in old['entries']))
  def test_valid_signature_and_persistent_replay_protection(self):
   h=self.headers();self.root.authorize(h,'GET','/admin/status',b'')
   with self.assertRaises(Rejected):self.root.authorize(h,'GET','/admin/status',b'')

@@ -174,6 +174,56 @@ import UIKit
             if epoch == sessionEpoch { lock(); error = RootSessionLost().localizedDescription }
         } catch { if epoch == sessionEpoch { connected = false; dashboardHistory.reset(); nodeHistory.reset(); audit = []; auditLastRefresh = nil; account = nil; treasuryHistory = nil; treasuryHistoryHasMore = false; balanceNotice = "Нет свежих данных"; notice = "Нет свежих данных: " + error.localizedDescription } }
     }
+    // Keep all Explorer/Audit requests on the pinned authenticated session.
+    private func readAdministrative<T: Decodable>(_ path: String) async throws -> T {
+        guard unlocked, connected, rootAuthority == .verified, let api, let key else { throw RootFailure.message("Нет подтверждённого сеанса Root.") }
+        let version = epoch
+        do {
+            let result: T = try await api.request(path: path, key: key, serverID: serverID)
+            guard version == epoch, connected, unlocked, !Task.isCancelled else { throw CancellationError() }
+            return result
+        } catch is RootSessionLost {
+            if version == epoch { lock(); error = RootSessionLost().localizedDescription }
+            throw RootSessionLost()
+        }
+    }
+    func explorer(_ suffix: String) async throws -> RootExplorerResponse {
+        guard let trusted, suffix.range(of: #"^(blocks/(latest|[1-9][0-9]{0,19})|transactions/[0-9a-f]{64}|accounts/spider1[023456789acdefghjklmnpqrstuvwxyz]{38}(/history/(latest|[1-9][0-9]{0,19}))?)$"#, options: .regularExpression) != nil else { throw RootFailure.message("Некорректный запрос Explorer.") }
+        let result: RootExplorerResponse = try await readAdministrative("/admin/explorer/" + suffix)
+        guard result.chain_id == trusted.chainID, result.genesis_hash == trusted.genesisHash,
+              result.finality == "verified_bft_evidence_research", result.checkpoint > 0,
+              status?.consensus?.agreed == true else { throw RootFailure.message("Данные не подтверждены доверенной Devnet.") }
+        if let block = result.block {
+            guard block.height > 0, block.height <= result.checkpoint, block.transactions.count <= 128,
+                  Set(block.transactions.map(\.id)).count == block.transactions.count else { throw RootFailure.message("Некорректный блок.") }
+        }
+        if let account = result.account, account.height != result.checkpoint { throw RootFailure.message("Некорректная высота баланса.") }
+        let parts = suffix.split(separator: "/").map(String.init)
+        switch parts[0] {
+        case "blocks":
+            guard let block = result.block, block.height == (parts[1] == "latest" ? result.checkpoint : UInt64(parts[1])) else { throw RootFailure.message("Ответ относится к другому блоку.") }
+        case "transactions":
+            guard (result.not_found == true && result.block == nil) || result.block?.transactions.contains(where: { $0.id == parts[1] }) == true else { throw RootFailure.message("Ответ относится к другой транзакции.") }
+        default:
+            if parts.count == 2 {
+                guard result.account?.address == parts[1] else { throw RootFailure.message("Ответ относится к другому адресу.") }
+            } else {
+                guard let history = result.history, history.confirmedPage(chain: trusted.chainID, address: parts[1], agreedHeight: result.checkpoint) != nil,
+                      let before = parts[3] == "latest" ? result.checkpoint : UInt64(parts[3]), before > 0, before <= result.checkpoint,
+                      history.transactions.allSatisfy({ $0.height <= before && before - $0.height < 20 }),
+                      history.next_before_height == (before > 20 ? before - 20 : nil) else { throw RootFailure.message("Некорректная страница истории.") }
+            }
+        }
+        return result
+    }
+    func auditPage(before: Int? = nil) async throws -> RootAuditPage {
+        let path = before.map { "/admin/audit/before/" + String($0) } ?? "/admin/audit"
+        let result: RootAuditPage = try await readAdministrative(path)
+        guard result.entries.count <= 100, Set(result.entries.map(\.id)).count == result.entries.count,
+              result.entries.allSatisfy({ $0.id > 0 && (before == nil || $0.id < before!) }),
+              result.next_before_id == nil || result.next_before_id == result.entries.last?.id else { throw RootFailure.message("Некорректная страница журнала.") }
+        return result
+    }
     private func verifiedStatus(_ candidate: RootAPI, health: RootHealth, key: Curve25519.Signing.PrivateKey,
                                 trusted: TrustedDevnet, version: Int) async throws -> RootStatus {
         do {

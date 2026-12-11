@@ -844,6 +844,9 @@ private struct RootConsole: View {
     @State private var amount = ""
     @State private var showTreasuryImport = false
     @State private var showIssuanceReview = false
+    @State private var showExplorer = false
+    @State private var explorerTreasury: String?
+    @State private var showReleaseCenter = false
     @State private var showRootDevices = false
     @State private var showRootSessions = false
     #if os(macOS)
@@ -928,6 +931,12 @@ private struct RootConsole: View {
             }
         }
         .sheet(isPresented: $showIssuanceReview) { RootIssuanceReview() }
+        .sheet(isPresented: $showExplorer) {
+            NavigationStack { RootExplorerView(treasuryAddress: explorerTreasury).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showExplorer = false } } } }.environmentObject(root)
+        }
+        .sheet(isPresented: $showReleaseCenter) {
+            NavigationStack { RootReleaseCenter().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showReleaseCenter = false } } } }.environmentObject(root)
+        }
         .sheet(isPresented: $showDashboardAudit) {
             NavigationStack { audit.navigationTitle("Журнал").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showDashboardAudit = false } } } }
         }
@@ -957,7 +966,7 @@ private struct RootConsole: View {
         } message: { Text("\(reviewedAmount) SPD → \(reviewedRecipient)\nКомиссия: \(formatSPD(fee)) SPD. Только Devnet.") }
         .sheet(isPresented: $showAccess, onDismiss: { root.access = nil }) { accessSheet }
         .onChange(of: root.unlocked) { _, unlocked in
-            if !unlocked { showDashboardAudit = false }
+            if !unlocked { showDashboardAudit = false; showExplorer = false; showReleaseCenter = false }
         }
         .onChange(of: root.error) { _, message in
             if let message { lastTechnicalError = message }
@@ -1313,15 +1322,10 @@ private struct RootConsole: View {
                     RootMenuRow(icon: "checkmark.shield", title: "Эмиссия SPD", subtitle: "Офлайн-кандидат · без выпуска монет")
                 }.buttonStyle(.plain)
             }
-            RootPanel("Internal Mainnet · M-01") {
-                Label("Выпуск SPD заблокирован", systemImage: "lock.shield").foregroundStyle(.orange)
-                if root.connected, let readiness = root.status?.mainnet_readiness, readiness.isRecognizedBlocked {
-                    LabeledContent("Контроллер", value: "Devnet")
-                    LabeledContent("Незакрытые группы проверок", value: String(readiness.blockers.count))
-                } else {
-                    Text("Нет подтверждённого статуса готовности от Root. Запуск Mainnet недоступен.").font(.footnote).foregroundStyle(.secondary)
-                }
-                Text("Этот экран не активирует Mainnet. Балансы и управление ниже относятся только к Devnet.").font(.footnote).foregroundStyle(.secondary)
+            RootPanel {
+                Button { explorerTreasury = nil; showExplorer = true } label: { RootMenuRow(icon: "magnifyingglass", title: "Blockchain Explorer", subtitle: "Блоки, транзакции и адреса · Devnet") }.buttonStyle(.plain)
+                Divider()
+                Button { showReleaseCenter = true } label: { RootMenuRow(icon: "lock.shield", title: "Security & Release Center", subtitle: "Mainnet · блокирующие требования") }.buttonStyle(.plain)
             }
             networkPowerPanel
             if root.connected, let manifest = root.status?.manifest {
@@ -1515,9 +1519,10 @@ private struct RootConsole: View {
                         }
                         if entry.id != entries.prefix(20).last?.id { Divider() }
                     }
-                    if root.treasuryHistoryHasMore || entries.count > 20 { Text("Есть более ранние данные. Полная пагинация появится в Explorer.").font(.caption).foregroundStyle(.secondary) }
+                    if root.treasuryHistoryHasMore || entries.count > 20 { Text("Есть более ранние данные. Откройте Explorer для просмотра истории.").font(.caption).foregroundStyle(.secondary) }
                     Text("Последняя страница истории от доверенного контроллера, не независимая проверка доказательств. Только Devnet.").font(.caption).foregroundStyle(.secondary)
                 } else { Text("Нет подтверждённой страницы истории от контроллера.").font(.footnote).foregroundStyle(.secondary) }
+                Button { explorerTreasury = root.treasuryAddress; showExplorer = true } label: { RootMenuRow(icon: "magnifyingglass", title: "История в Explorer", subtitle: "Все доступные страницы · только чтение") }.buttonStyle(.plain).disabled(!dashboardAuthorized || root.treasuryAddress.isEmpty)
             }
             RootPanel("События Treasury") {
                 if dashboardAuthorized, let refreshed = root.auditLastRefresh {
@@ -1563,34 +1568,7 @@ private struct RootConsole: View {
             }
         }
     }
-    private var audit: some View {
-        RootPage {
-            RootPageHeading(title: "Журнал", subtitle: "Административные и финансовые операции")
-            if !dashboardAuthorized || root.auditLastRefresh == nil || root.audit.isEmpty {
-                ContentUnavailableView("Нет доступных событий", systemImage: "list.bullet.rectangle", description: Text("Обнови данные, чтобы получить журнал операций."))
-            } else {
-                RootPanel("Последние операции") {
-                    ForEach(root.audit) { entry in
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: entry.result == "finalized" ? "checkmark.circle" : "clock")
-                                .foregroundStyle(entry.result == "finalized" ? Color.green : Color.secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(auditTitle(entry)).font(.subheadline.weight(.medium))
-                                Text(auditResult(entry.result)).font(.caption).foregroundStyle(.secondary)
-                                DisclosureGroup("Детали") {
-                                    RootTechnicalText(label: "Операция", value: entry.action)
-                                    RootTechnicalText(label: "Ответ", value: entry.result)
-                                }.font(.caption)
-                            }
-                            Spacer(minLength: 4)
-                            Text(Date(timeIntervalSince1970: TimeInterval(entry.at)), format: .dateTime).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if entry.id != root.audit.last?.id { Divider() }
-                    }
-                }
-            }
-        }
-    }
+    private var audit: some View { RootAuditBrowser() }
     private func auditTitle(_ entry: RootAudit.Entry) -> String {
         if entry.action.hasPrefix("treasury/") {
             switch entry.result {
@@ -1656,6 +1634,8 @@ private struct RootConsole: View {
             }
             #endif
             RootPanel("Система") {
+                Button { showReleaseCenter = true } label: { RootMenuRow(icon: "shield.checkered", title: "Security & Release Center", subtitle: "Готовность Mainnet, уведомления и резервные копии") }.buttonStyle(.plain)
+                Divider()
                 #if os(iOS)
                 NavigationLink { audit.navigationTitle("Журнал") } label: { RootMenuRow(icon: "list.bullet.rectangle", title: "Журнал операций", subtitle: "История действий") }.buttonStyle(.plain)
                 #else
