@@ -59,11 +59,25 @@ struct RootResourceSample: Decodable, Identifiable {
     let name: String; let pid: Int; let cpu_pct: Double; let rss_bytes: UInt64
     var id: String { name }
 }
+struct RootMainnetReadiness: Decodable {
+    let schema: Int
+    let status: String
+    let monetary_policy: String
+    let controller_network: String
+    let live_issuance_authorized: Bool
+    let blockers: [String]
+
+    var isRecognizedBlocked: Bool {
+        schema == 1 && status == "blocked" && monetary_policy == "M-01" &&
+        controller_network == "DEVNET" && !live_issuance_authorized && !blockers.isEmpty
+    }
+}
 struct RootStatus: Decodable {
     let consensus: RootConsensus?
     let pending: RootPending?
     let server_id: String; let configured: Bool; let manifest: RootManifest?; let chain: RootChain?
     let validators: [RootValidator]; let gateway_running: Bool; let desired_running: Bool; let free_bytes: UInt64
+    var mainnet_readiness: RootMainnetReadiness? = nil
     var notifications: RootNotificationStatus? = nil
     var resources: [RootResourceSample]? = nil
     var lifecycle_version: Int? = nil

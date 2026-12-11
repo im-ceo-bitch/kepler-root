@@ -25,6 +25,14 @@ def check(root: Path = ROOT, upstream: Path | None = None) -> int:
     files = document.get("files")
     if not isinstance(files, dict) or len(files) < 80:
         raise AssertionError("empty or incomplete snapshot")
+    # Runtime source cannot be silently introduced outside the reviewed pin.
+    root_only = {"src/bin/spider-root-validate.rs", "tests/mainnet_domain_guard.rs"}
+    for folder in ("src", "tests", "testnet"):
+        for candidate in (engine / folder).rglob("*"):
+            if candidate.is_file() and candidate.suffix in {".rs", ".py", ".sh", ".json"} and "__pycache__" not in candidate.parts:
+                relative = candidate.relative_to(engine).as_posix()
+                if relative not in files:
+                    raise AssertionError(f"unpinned engine source: {relative}")
     for relative, expected in sorted(files.items()):
         # Reject unsafe manifest paths; neither .github nor secrets may enter the snapshot.
         part = Path(relative)
@@ -38,7 +46,7 @@ def check(root: Path = ROOT, upstream: Path | None = None) -> int:
         actual = hashlib.sha256(target.read_bytes()).hexdigest()
         if actual != expected:
             raise AssertionError(f"embedded blockchain drift: {relative}")
-        if upstream is not None:
+        if upstream is not None and relative not in root_only:
             source = upstream / part
             if not source.is_file() or source.is_symlink() or source.read_bytes() != target.read_bytes():
                 raise AssertionError(f"upstream blockchain mismatch: {relative}")

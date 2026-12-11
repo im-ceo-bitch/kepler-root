@@ -133,6 +133,14 @@ class ServiceTests(unittest.TestCase):
   data=self.root.status();self.assertFalse(data['configured']);self.assertIsNone(data['chain'])
   self.assertEqual(sum(v['running'] for v in data['validators']),0)
   with self.assertRaises(Rejected):self.root.start()
+ def test_mainnet_readiness_is_blocked_even_for_existing_devnet(self):
+  for configured in (False,True):
+   if configured:self.create()
+   info=self.root.status()['mainnet_readiness']
+   self.assertEqual(info['controller_network'],'DEVNET')
+   self.assertEqual(info['status'],'blocked')
+   self.assertIs(info['live_issuance_authorized'],False)
+   self.assertIn('consensus_monetary_integration',info['blockers'])
  def test_wallet_notification_subscription_requires_bearer_and_wallet_signature(self):
   from notifications import wallet_message
   self.create();self.root.desired_running=True;m=self.root.manifest();token=(self.root.network/'gateway.token').read_text().strip()
@@ -161,7 +169,8 @@ class ServiceTests(unittest.TestCase):
    with self.assertRaises(HTTPError) as e:urlopen(base+'/admin/status')
    self.assertEqual(e.exception.code,401)
    h=self.headers()
-   with urlopen(Request(base+'/admin/status',headers=h)) as res:self.assertFalse(json.load(res)['configured'])
+   with urlopen(Request(base+'/admin/status',headers=h)) as res:
+    status=json.load(res);self.assertFalse(status['configured']);self.assertIs(status['mainnet_readiness']['live_issuance_authorized'],False)
    with self.assertRaises(HTTPError) as e:urlopen(Request(base+'/admin/status',headers=h))
    self.assertEqual(e.exception.code,409)
   finally:server.shutdown();server.server_close();thread.join()

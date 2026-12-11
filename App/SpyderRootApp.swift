@@ -827,6 +827,7 @@ private struct RootConsole: View {
     @State private var recipient = ""
     @State private var amount = ""
     @State private var showTreasuryImport = false
+    @State private var showIssuanceReview = false
     @State private var showRootDevices = false
     @State private var showRootSessions = false
     #if os(macOS)
@@ -906,6 +907,7 @@ private struct RootConsole: View {
                 do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { break }
             }
         }
+        .sheet(isPresented: $showIssuanceReview) { RootIssuanceReview() }
         .sheet(isPresented: $showRootDevices) { RootDevicesSheet().environmentObject(root) }
         .sheet(isPresented: $showRootSessions) { RootSessionsSheet().environmentObject(root) }
         .sheet(isPresented: $showTreasuryImport, onDismiss: { treasuryPhrase = "" }) { treasuryImportSheet }
@@ -1138,6 +1140,21 @@ private struct RootConsole: View {
     private var network: some View {
         RootPage {
             RootPageHeading(title: "Сеть", subtitle: "Состояние блокчейна и финализация")
+            RootPanel {
+                Button { showIssuanceReview = true } label: {
+                    RootMenuRow(icon: "checkmark.shield", title: "Эмиссия SPD", subtitle: "Офлайн-кандидат · без выпуска монет")
+                }.buttonStyle(.plain)
+            }
+            RootPanel("Internal Mainnet · M-01") {
+                Label("Выпуск SPD заблокирован", systemImage: "lock.shield").foregroundStyle(.orange)
+                if root.connected, let readiness = root.status?.mainnet_readiness, readiness.isRecognizedBlocked {
+                    LabeledContent("Контроллер", value: "Devnet")
+                    LabeledContent("Незакрытые группы проверок", value: String(readiness.blockers.count))
+                } else {
+                    Text("Нет подтверждённого статуса готовности от Root. Запуск Mainnet недоступен.").font(.footnote).foregroundStyle(.secondary)
+                }
+                Text("Этот экран не активирует Mainnet. Балансы и управление ниже относятся только к Devnet.").font(.footnote).foregroundStyle(.secondary)
+            }
             networkPowerPanel
             if root.connected, let manifest = root.status?.manifest {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {

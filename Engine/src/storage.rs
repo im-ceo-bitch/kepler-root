@@ -99,6 +99,9 @@ impl Drop for DurableStore {
 
 impl DurableStore {
     pub fn open(root: impl AsRef<Path>, expected_genesis: Genesis) -> Result<Self, StorageError> {
+        if crate::ledger::reserved_financial_domain(&expected_genesis.chain_id) {
+            return Err(StorageError::Invalid("Root embedded engine is Devnet-only".into()));
+        }
         let root = root.as_ref();
         fs::create_dir_all(root)?;
         let root = fs::canonicalize(root)?;

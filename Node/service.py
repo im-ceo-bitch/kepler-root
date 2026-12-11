@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from consensus import snapshot, read_all, read_all_detailed, receipt_state
 from notifications import Notifications, UnavailableNotifications, WALLET_PATHS, validate_subscription, TOKEN, ENV
 from supervisor import last_network_exit, sample_processes
+from mainnet_readiness import readiness as mainnet_readiness
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives import serialization
 
@@ -291,6 +292,7 @@ class RootService:
         resources=[r for r in self.resources if r['pid'] in active_pids]
         return {'consensus':consensus,'pending':pending,'server_id':self.server_id,'configured':bool(manifest),'manifest':manifest,'chain':chain,
                 'validators':live,
+                'mainnet_readiness':mainnet_readiness(),
                 'gateway_running':gateway,'desired_running':self.desired_running,
                 'lifecycle_version':1,'lifecycle':lifecycle,'auto_start':self.auto_marker.is_file(),
                 'restart_pending':self.restart_pending,'lifecycle_error':self.lifecycle_error,

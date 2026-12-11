@@ -115,9 +115,15 @@ fn state_root(
     codec::hex_hash(&b)
 }
 
+// The embedded Root engine is still Devnet-only. Never accept a permanent
+// issuance candidate or rehearsal namespace using its legacy ledger rules.
+pub(crate) fn reserved_financial_domain(chain: &str) -> bool {
+    chain.starts_with("spider-mainnet-") || chain.starts_with("spider-private-spd-")
+}
+
 impl Ledger {
     pub fn from_genesis(genesis: Genesis) -> Result<Self, LedgerError> {
-        if genesis.chain_id.trim().is_empty() || genesis.assets.is_empty() {
+        if reserved_financial_domain(&genesis.chain_id) || genesis.chain_id.trim().is_empty() || genesis.assets.is_empty() {
             return Err(LedgerError::BadGenesis);
         }
         let mut assets = BTreeMap::new();
@@ -207,6 +213,7 @@ impl Ledger {
         signed: &SignedTransfer,
         next_height: u64,
     ) -> Result<u64, LedgerError> {
+        if reserved_financial_domain(&self.chain_id) { return Err(LedgerError::WrongChain); }
         let p = &signed.payload;
         if p.chain_id != self.chain_id {
             return Err(LedgerError::WrongChain);
@@ -268,6 +275,7 @@ impl Ledger {
         txs: Vec<SignedTransfer>,
         timestamp_ms: u64,
     ) -> Result<Block, LedgerError> {
+        if reserved_financial_domain(&self.chain_id) { return Err(LedgerError::InvalidBlock); }
         if let Some(prev) = self.blocks.last() {
             if timestamp_ms < prev.timestamp_ms {
                 return Err(LedgerError::InvalidBlock);
@@ -300,6 +308,7 @@ impl Ledger {
 
     /// Verify all transfers and roots independently before committing the block atomically.
     pub fn apply_block(&mut self, block: Block) -> Result<(), LedgerError> {
+        if reserved_financial_domain(&self.chain_id) { return Err(LedgerError::InvalidBlock); }
         let expected_prev = self
             .blocks
             .last()

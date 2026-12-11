@@ -124,6 +124,9 @@ impl FinalityJournal {
         genesis: Genesis,
         set: ValidatorSet,
     ) -> Result<Self, String> {
+        if crate::ledger::reserved_financial_domain(&genesis.chain_id) {
+            return Err("Root embedded engine is Devnet-only".into());
+        }
         set.ensure_valid().map_err(|e| e.to_string())?;
         let ledger = Ledger::from_genesis(genesis).map_err(|e| e.to_string())?;
         if ledger.chain_id != set.chain_id || ledger.genesis_hash != set.genesis_hash {

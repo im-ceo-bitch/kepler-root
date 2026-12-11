@@ -43,3 +43,13 @@ pub mod certified_rpc;
 // Block 3: local, explicitly unfinalized transaction intake for the BFT reactor.
 #[path = "block3/tx_ingress.rs"]
 pub mod tx_ingress;
+
+// Shared M-01 reference arithmetic and offline state transitions.
+pub mod monetary_policy;
+pub mod monetary_engine;
+
+// Offline validator offence evidence; no penalty or live integration.
+pub mod security_evidence;
+
+// Isolated Block 02 security rehearsal; not a consensus or RPC entry point.
+pub mod security_rehearsal;

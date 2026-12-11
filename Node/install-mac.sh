@@ -60,7 +60,7 @@ cp "$SOURCE/Engine/target/release/spider-validator" "$RUNTIME/Engine/target/rele
 cp "$SOURCE/Engine/target/release/spider-root-validate" "$RUNTIME/Engine/target/release/"
 cp "$SOURCE/Engine/gateway/spider_wallet_gateway.py" "$RUNTIME/Engine/gateway/"
 cp "$SOURCE/Engine/testnet/local_testnet.py" "$RUNTIME/Engine/testnet/"
-cp "$SOURCE/Node/service.py" "$SOURCE/Node/consensus.py" "$SOURCE/Node/notifications.py" "$SOURCE/Node/supervisor.py" "$RUNTIME/Node/"
+cp "$SOURCE/Node/service.py" "$SOURCE/Node/consensus.py" "$SOURCE/Node/notifications.py" "$SOURCE/Node/supervisor.py" "$SOURCE/Node/mainnet_readiness.py" "$RUNTIME/Node/"
 assert_runtime_offline
 if launchctl print "gui/$(id -u)/com.spyder.root.node" >/dev/null 2>&1; then
   launchctl bootout "gui/$(id -u)/com.spyder.root.node"

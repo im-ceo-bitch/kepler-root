@@ -48,6 +48,20 @@ final class RootTests: XCTestCase {
         XCTAssertThrowsError(try RootNetworkTrust.verify(status(trusted.treasury, chainHash: String(repeating: "b", count: 64)), serverID: trusted.serverID, trusted: trusted))
     }
 
+    func testMainnetReadinessNeverTreatsUnknownOrEnabledStatusAsRecognized() throws {
+        let base: [String: Any] = ["schema": 1, "status": "blocked", "monetary_policy": "M-01",
+                                   "controller_network": "DEVNET", "live_issuance_authorized": false,
+                                   "blockers": ["consensus_monetary_integration"]]
+        func decode(_ value: [String: Any]) throws -> RootMainnetReadiness {
+            try JSONDecoder().decode(RootMainnetReadiness.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+        XCTAssertTrue(try decode(base).isRecognizedBlocked)
+        for change: [String: Any] in [["live_issuance_authorized": true], ["schema": 2],
+                                      ["status": "ready"], ["controller_network": "MAINNET"], ["blockers": [String]()]] {
+            XCTAssertFalse(try decode(base.merging(change) { _, new in new }).isRecognizedBlocked)
+        }
+    }
+
     func testTreasuryReceiptRequiresMatchingTransactionID() throws {
         let body = Data("{\"status\":\"queued_not_finalized\",\"id\":\"abc\"}".utf8)
         let ack = try JSONDecoder().decode(RootAck.self, from: body)

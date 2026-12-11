@@ -32,6 +32,11 @@ class EngineSnapshotTests(unittest.TestCase):
             native.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT/'Engine/src/bin/spider-root-validate.rs', native)
             self.assertEqual(module.check(copy), len(document['files']))
+            unpinned = copy/'Engine/src/unreviewed.rs'
+            unpinned.write_text('// unexpected source')
+            with self.assertRaisesRegex(AssertionError, 'unpinned engine source: src/unreviewed.rs'):
+                module.check(copy)
+            unpinned.unlink()
             (copy/'Engine/src/bft_reactor.rs').write_text('// tampered')
             with self.assertRaisesRegex(AssertionError, 'embedded blockchain drift: src/bft_reactor.rs'):
                 module.check(copy)

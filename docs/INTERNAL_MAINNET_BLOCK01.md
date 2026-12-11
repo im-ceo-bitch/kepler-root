@@ -1,0 +1,3 @@
+# Internal Mainnet — block 01 checkpoint (Root)
+
+The embedded Engine remains Devnet-only; `Ledger`, local storage and the certified store reject the reserved `spider-mainnet-` and `spider-private-spd-` namespaces. A regression test is included. The existing Root application issuance review remains offline. Its native Engine is not yet synchronized with the blockchain repository; the two Python reference replay files are synchronized only to enable independent testing. No production launch, balance mutation, signing or migration was enabled. See the blockchain `docs/INTERNAL_MAINNET_BLOCK01.md` for the offline replay and checkpoint contract. Root's 43 Python testnet tests passed; Rust and Xcode builds were not run.
