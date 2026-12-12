@@ -96,49 +96,16 @@ import AppKit
 }
 
 #if os(iOS) && SPYDER_OS_LAB
-// The native host selects a workspace only; Spyder OS itself remains QML/C++.
+// Root is the only launched workspace. The OS Lab binary remains dormant for the existing release contract.
 @MainActor private struct RootLabWorkspace: View {
     @EnvironmentObject private var root: RootStore
     @Environment(\.scenePhase) private var phase
-    @State private var initialLaunchAttempted = false
     @State private var showAdminAccess = false
-
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 2) {
-                Button { _ = SpyderOSLabLauncher.present() } label: {
-                    Text("Spyder OS").font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12).frame(height: 30)
-                }.buttonStyle(.plain).disabled(root.busy)
-                    .accessibilityHint("Открыть прототип операционной системы")
-                Text("Root").font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12).frame(height: 30)
-                    .background(RootDesign.surface, in: Capsule())
-                    .accessibilityAddTraits(.isSelected)
-            }
-            .padding(3).background(Color.primary.opacity(0.07), in: Capsule())
-            .padding(.top, 3).padding(.bottom, 4)
-            .frame(maxWidth: .infinity)
-            RootConsole(requestAdminAccess: { showAdminAccess = true })
-        }
-        .background(RootDesign.canvas)
-        // Wait only for UIKit's active, attached window. Never read a Keychain key here.
-        .task(id: phase) {
-            guard phase == .active, !initialLaunchAttempted else { return }
-            for _ in 0..<30 {
-                guard !Task.isCancelled else { return }
-                if SpyderOSLabLauncher.present(animated: false) {
-                    initialLaunchAttempted = true
-                    return
-                }
-                do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
-            }
-            // If UIKit cannot present, keep the explicit OS switch available.
-            initialLaunchAttempted = true
-        }
-        .sheet(isPresented: $showAdminAccess) { RootWelcome(showWorkspaces: false) }
-        .onChange(of: root.unlocked) { _, unlocked in if unlocked { showAdminAccess = false } }
-        .onChange(of: phase) { _, next in if next == .background { showAdminAccess = false } }
+        RootConsole(requestAdminAccess: { showAdminAccess = true })
+            .sheet(isPresented: $showAdminAccess) { RootWelcome(showWorkspaces: false) }
+            .onChange(of: root.unlocked) { _, unlocked in if unlocked { showAdminAccess = false } }
+            .onChange(of: phase) { _, next in if next == .background { showAdminAccess = false } }
     }
 }
 #endif
@@ -315,14 +282,7 @@ private struct RootTechnicalText: View {
 #if os(iOS)
 // Independent engineering entry points, never receive RootStore or production keys.
 private struct RootEngineeringWorkspaces: View {
-    var showLab = true
-    init(showLab: Bool = true) { self.showLab = showLab }
     @State private var showMobileConnect = false
-    @MainActor private func openOSLab() {
-        #if SPYDER_OS_LAB
-        SpyderOSLabLauncher.present()
-        #endif
-    }
     var body: some View {
         RootPanel("Рабочие среды") {
             Label("Spyder Root", systemImage: "network")
@@ -330,15 +290,6 @@ private struct RootEngineeringWorkspaces: View {
             Button { showMobileConnect = true } label: {
                 Label("Spider Connect", systemImage: "cable.connector").frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(RootActionStyle(kind: .secondary))
-            #if SPYDER_OS_LAB
-            if showLab {
-                Button { openOSLab() } label: {
-                    Label("Spyder OS Lab", systemImage: "cpu").frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(RootActionStyle())
-                Text("Изолированная лаборатория · системные функции симулируются. Используйте только тестовый Spyder ID.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            #endif
         }
         .fullScreenCover(isPresented: $showMobileConnect) { SpiderConnectMobileWorkspace() }
     }
@@ -440,7 +391,12 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
     #if os(macOS)
     case spiderConnect = "Spider Connect"
     #endif
+    #if os(iOS)
+    case wallet = "Wallet"
+    static let primary: [Self] = [.overview, .network, .treasury, .wallet, .validators, .connection]
+    #else
     static let primary: [Self] = [.overview, .network, .treasury, .validators, .connection]
+    #endif
     #if os(macOS)
     static let desktop: [Self] = [.overview, .network, .treasury, .validators, .spiderConnect, .connection]
     #endif
@@ -448,11 +404,17 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
         #if os(macOS)
         if self == .spiderConnect { return false }
         #endif
+        #if os(iOS)
+        if self == .wallet { return false }
+        #endif
         return self != .overview && self != .connection
     }
     var id: String { rawValue }
     var icon: String {
         switch self {
+        #if os(iOS)
+        case .wallet: "wallet.pass"
+        #endif
         case .overview: "square.grid.2x2"
         case .network: "network"
         case .treasury: "wallet.bifold"
@@ -884,8 +846,14 @@ private struct RootConsole: View {
             #if os(iOS)
             TabView(selection: $mobileSection) {
                 ForEach(RootSection.primary) { item in
-                    NavigationStack {
-                        detail(item)
+                    Group {
+                        if item == .wallet {
+                            // Do not retain a seed entry or an authorization sheet on another tab.
+                            if mobileSection == .wallet { RootWalletWorkspace() }
+                            else { Color.clear }
+                        } else {
+                            NavigationStack { detail(item) }
+                        }
                     }
                     .tabItem { Label(item.rawValue, systemImage: item.icon) }
                     .tag(item)
@@ -972,6 +940,9 @@ private struct RootConsole: View {
     }
     @ViewBuilder private func page(_ section: RootSection) -> some View {
         switch section {
+        #if os(iOS)
+        case .wallet: RootWalletWorkspace()
+        #endif
         case .overview: overview
         case .network: network
         case .treasury: treasury
@@ -1014,9 +985,6 @@ private struct RootConsole: View {
                 }
                 Spacer(minLength: 0)
             }.padding(.horizontal, 4).padding(.bottom, 4)
-            #if os(iOS)
-            RootEngineeringWorkspaces(showLab: requestAdminAccess == nil)
-            #endif
             networkPowerPanel
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {
                 metric("Валидаторы", root.connected ? "\(liveCount) / 4" : "—", "server.rack")
@@ -1460,6 +1428,9 @@ private struct RootConsole: View {
     }
     private var connection: some View {
         RootPage {
+            #if os(iOS)
+            RootEngineeringWorkspaces()
+            #endif
             RootPageHeading(title: "Настройки", subtitle: "Устройства, подключение и безопасность")
             RootPanel {
                 RootMenuRow(icon: "lock.shield", title: root.connected ? "Root подключён" : "Подключение к Root", subtitle: root.connected ? "Административный доступ подтверждён" : "Подключитесь к существующей сети", chevron: false)

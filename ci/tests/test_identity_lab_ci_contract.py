@@ -6,7 +6,8 @@ class IdentityLabCIContract(unittest.TestCase):
     def test_workspace_route_and_exit(self):
         app=(ROOT/'App/SpyderRootApp.swift').read_text()
         self.assertIn('RootPanel("Рабочие среды")',app)
-        self.assertIn('SpyderOSLabLauncher.present()',app)
+        self.assertNotIn('SpyderOSLabLauncher.present(',app)
+        self.assertNotIn('Label("Spyder OS Lab"',app)
         self.assertIn('#if os(iOS) && SPYDER_OS_LAB',app)
         bridge=(ROOT/'OSLab/host/IOSBridge.mm').read_text()
         self.assertIn('initWithItems:@[@"Spyder OS",@"Root"]',bridge)

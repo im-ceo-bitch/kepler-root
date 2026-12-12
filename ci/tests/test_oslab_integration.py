@@ -4,8 +4,10 @@ ROOT=Path(__file__).resolve().parents[2]
 class LabIntegrationTests(unittest.TestCase):
  def test_workspace_routes_and_exit(self):
   app=(ROOT/'App/SpyderRootApp.swift').read_text()
-  for token in ['RootPanel("Рабочие среды")','Label("Spyder Root"','Label("Spider Connect"','Label("Spyder OS Lab"','openOSLab()','fullScreenCover(isPresented: $showMobileConnect)']:
+  for token in ['RootPanel("Рабочие среды")','Label("Spyder Root"','Label("Spider Connect"','fullScreenCover(isPresented: $showMobileConnect)']:
    self.assertIn(token,app)
+  self.assertNotIn('SpyderOSLabLauncher.present(',app)
+  self.assertNotIn('Label("Spyder OS Lab"',app)
   bridge=(ROOT/'OSLab/host/IOSBridge.mm').read_text()
   self.assertIn('initWithItems:@[@"Spyder OS",@"Root"]',bridge)
   self.assertIn('workspaceChanged:',bridge)

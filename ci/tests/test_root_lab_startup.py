@@ -6,7 +6,8 @@ class RootLabStartup(unittest.TestCase):
   app=(ROOT/'App/SpyderRootApp.swift').read_text()
   self.assertIn('RootLabWorkspace()',app)
   shell=app.split('private struct RootLabWorkspace: View',1)[1].split('#endif',1)[0]
-  self.assertIn('SpyderOSLabLauncher.present(animated: false)',shell)
+  self.assertNotIn('SpyderOSLabLauncher.present',shell)
+  self.assertNotIn('Text("Spyder OS")',shell)
   self.assertNotIn('root.enter(',shell)
   self.assertIn('RootConsole(requestAdminAccess:',shell)
   self.assertIn('RootWelcome(showWorkspaces: false)',shell)

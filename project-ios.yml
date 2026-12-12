@@ -5,6 +5,20 @@ packages:
   BIP39MnemonicKit:
     url: https://github.com/devdasx/bip39-mnemonic-kit.git
     exactVersion: 2.0.1
+  NavigationOverlayKit:
+    path: WalletIntegration/Packages/NavigationOverlayKit
+  NativeSplashKit:
+    path: WalletIntegration/Packages/NativeSplashKit
+  NativeComposerKit:
+    path: WalletIntegration/Packages/NativeComposerKit
+  SpyderCore:
+    path: WalletIntegration/Packages/SpyderCore
+  WalletCore:
+    path: WalletIntegration/Packages/WalletCore
+  SpyderNativeCollection:
+    path: WalletIntegration/Packages/SpyderNativeCollection
+  SpyderPayKit:
+    path: WalletIntegration/Packages/SpyderPayKit
 settings:
   base:
     SWIFT_VERSION: '5.0'
@@ -28,8 +42,36 @@ targets:
           - 'Music/**'
           - 'RootMusicWorkspace.swift'
           - 'Connect/**'
+      - path: WalletIntegration/Console
+        excludes:
+          - SpyderPay/Docs
+          - Resources/PaySounds
+          - Features/Chats/SpyderOriginals.swift
+          - Features/Chats/SpyderChatTerminalView.swift
+          - Features/Chats/SpyderGlobalTerminalView.swift
+          - Features/Chats/SpyderTerminalChatContainer.swift
+      - path: WalletIntegration/Console/Resources/PaySounds/spyder-pay-chime.caf
+        buildPhase: resources
+      - path: WalletIntegration/Shared/SpyderID
+      - path: WalletIntegration/RootWalletWorkspace.swift
     dependencies:
       - package: BIP39MnemonicKit
+      - package: NavigationOverlayKit
+        product: NavigationOverlayKit
+      - package: NativeSplashKit
+        product: NativeSplashKit
+      - package: NativeComposerKit
+        product: NativeComposerKit
+      - package: SpyderCore
+        product: SpyderCore
+      - package: WalletCore
+        product: WalletCore
+      - package: SpyderNativeCollection
+        product: SpyderNativeCollection
+      - package: SpyderPayKit
+        product: SpyderPayKit
+      - package: WalletCore
+        product: WalletCoreSwiftProtobuf
       - framework: OSLab/Generated/SpyderLabKit.framework
         embed: true
         codeSign: true
@@ -42,4 +84,26 @@ targets:
         TARGETED_DEVICE_FAMILY: '1,2'
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
-    scheme: {}
+    scheme:
+      testTargets: [SpyderRootWalletTests]
+  SpyderRootWalletTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources:
+      - path: WalletIntegration/Tests
+    dependencies:
+      - target: SpyderRootIOS
+      - package: WalletCore
+        product: WalletCore
+      - package: WalletCore
+        product: WalletCoreSwiftProtobuf
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.spyder.root.wallet.tests
+        PRODUCT_NAME: SpyderRootWalletTests
+        PRODUCT_MODULE_NAME: SpyderRootWalletTests
+        ASSETCATALOG_COMPILER_APPICON_NAME: ''
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: '$(BUILT_PRODUCTS_DIR)/SpyderRoot.app/SpyderRoot'
+        BUNDLE_LOADER: '$(TEST_HOST)'

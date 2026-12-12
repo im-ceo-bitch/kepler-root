@@ -1,0 +1,8 @@
+{
+  "Simulator Target Bundle": "com.spyder.wallet",
+  "aps": {
+    "alert": {"title": "Spider Pay · Sandbox", "body": "Тестовое Push-уведомление. Деньги не перемещались."},
+    "sound": "spyder-pay-chime.caf"
+  },
+  "spyder_event": "pay_test"
+}

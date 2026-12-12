@@ -27,9 +27,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Камера нужна, чтобы отсканировать приглашение Spyder Root.</string>
+	<string>Камера нужна для подключения Spyder Root и сканирования QR-кодов кошелька.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Face ID защищает административный ключ Spyder Root и подтверждает операции.</string>
+	<string>Face ID защищает административный ключ Spyder Root и отдельно подтверждает доступ к кошельку и его транзакции.</string>
 	<key>SpyderRootServerURL</key>
 	<string>$(SPYDER_ROOT_SERVER_URL)</string>
 	<key>UILaunchScreen</key>
