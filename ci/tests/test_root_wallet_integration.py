@@ -12,7 +12,7 @@ class RootWalletIntegration(unittest.TestCase):
         self.assertNotIn('RootEngineeringWorkspaces', overview)
     def test_key_and_lifecycle_separation(self):
         app=(ROOT/'WalletIntegration/RootWalletWorkspace.swift').read_text()
-        for token in ('WalletAccess.rootShared', 'WalletChainStore()', 'WalletUSDTTransferStore.rootShared', 'SpiderDevnetStore()', 'WalletOnboardingView()', 'WalletUnlockView()', 'WalletHomeView(', 'WalletSendFlowView(', 'WalletReceiveView(', 'access.suspendForBackground()', 'transfers.cancelAuthorization()', 'access.lock()', 'guard phase == .active, ready'):
+        for token in ('WalletAccess.rootShared', 'WalletChainStore()', 'WalletUSDTTransferStore.rootShared', 'SpiderDevnetStore.personalShared', 'WalletOnboardingView()', 'WalletUnlockView()', 'WalletHomeView(', 'WalletSendFlowView(', 'WalletReceiveView(', 'access.suspendForBackground()', 'transfers.cancelAuthorization()', 'access.lock()', 'guard phase == .active, ready'):
             self.assertIn(token, app)
         for forbidden in ('root.enter(', 'root.sendSPD(', 'TreasuryVault.read(', 'RootIdentity.key(', 'transfers.announce(', 'chat.refresh(', 'registerForRemoteNotifications', 'SpyderPayRootView(', 'SpyderIDVisualPreview('):
             self.assertNotIn(forbidden, app)

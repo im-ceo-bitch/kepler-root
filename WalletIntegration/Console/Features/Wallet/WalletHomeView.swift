@@ -47,11 +47,15 @@ struct WalletHomeView: View {
     let onAsset: (SpyderChain) -> Void
     var onCards: (() -> Void)? = nil
     var isActive = true
+    var peerDirectory: WalletPeerDirectory? = nil
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
+                    if let peerDirectory {
+                        WalletSPDPanel(store: spider, peers: peerDirectory)
+                    }
                     portfolioCard
                     quickActions
                     Picker("Каталог", selection: $selectedSection) {
@@ -102,6 +106,7 @@ struct WalletHomeView: View {
             Button("Отмена", role: .cancel) {}
         }
         .confirmationDialog("Выбрать сеть получения", isPresented: $chooseReceiveAsset, titleVisibility: .visible) {
+            Button("SPD · тестовая сеть") { spdSheet = spider.hasConfiguration ? .receive : .settings }
             Button("TRX / USDT · TRON") { tronSheet = .receive }
             Button("Bitcoin / Ethereum / Solana") { onAction(.receive) }
             Button("Другие EVM-сети") { openNetworks() }
@@ -368,8 +373,7 @@ struct WalletHomeView: View {
                         .frame(minHeight: 44)
                 }.buttonStyle(.plain).disabled(chains.isLoading)
             }
-            spdAssetEntry
-            assetDivider
+            if peerDirectory == nil { spdAssetEntry; assetDivider }
             Button { tronSheet = .portfolio } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "circle.hexagongrid").font(.title2).frame(width: 44, height: 44)

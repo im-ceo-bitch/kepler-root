@@ -14,7 +14,7 @@ struct SpiderDevnetSettingsView: View {
         genesis.trimmingCharacters(in: .whitespacesAndNewlines).count == 64 &&
         (token.trimmingCharacters(in: .whitespacesAndNewlines).count == 64 ||
          (token.isEmpty && gateway == spider.configuration?.origin && genesis == spider.configuration?.genesisHash)) &&
-        spider.pending == nil && !spider.configuring && !spider.sending
+        spider.pending == nil && !spider.pendingUnreadable && !spider.configuring && !spider.sending
     }
 
     var body: some View {
@@ -23,7 +23,7 @@ struct SpiderDevnetSettingsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Label("Spyder Network", systemImage: "network")
                         .font(.largeTitle.bold())
-                    Text("Подключи свой Wallet к сети, запущенной в Spyder Root на Mac. Настройка сохраняется на этом устройстве.")
+                    Text("Подключи \(spider.profile.title) к сети, запущенной в Spyder Root на Mac. Настройка сохраняется отдельно для этого профиля.")
                         .font(.subheadline).foregroundStyle(WalletTheme.secondary)
                     WalletCard {
                         VStack(alignment: .leading, spacing: 12) {
@@ -56,6 +56,9 @@ struct SpiderDevnetSettingsView: View {
                             .font(.subheadline).foregroundStyle(.red)
                         Text("Предыдущее подключение не изменено при ошибке проверки сети.")
                             .font(.footnote).foregroundStyle(WalletTheme.secondary)
+                    }
+                    if spider.pendingUnreadable {
+                        Label("Журнал ожидающей операции недоступен. Смена сети заблокирована.", systemImage: "exclamationmark.shield").font(.footnote)
                     }
                     if spider.pending != nil {
                         Label("Сначала проверь незавершённый перевод SPD. Смена сети заблокирована.", systemImage: "clock")

@@ -3,7 +3,9 @@ import SwiftUI
 /// Financial workspace has its own stores and authorization. RootStore, RootIdentity,
 /// TreasuryVault and administrative API credentials are deliberately not injected.
 @MainActor
-struct RootWalletWorkspace: View {
+struct PersonalWalletWorkspace: View {
+    let peers: WalletPeerDirectory
+    init(peers: WalletPeerDirectory) { self.peers = peers }
     private enum Page: Hashable { case profile, accounts, security, addressBook, activity, settings, asset(SpyderChain) }
     @ObservedObject private var access = WalletAccess.rootShared
     @StateObject private var chains = WalletChainStore()
@@ -13,7 +15,7 @@ struct RootWalletWorkspace: View {
     @ObservedObject private var transfers = WalletUSDTTransferStore.rootShared
     @StateObject private var history = WalletActivityStore()
     @StateObject private var addressBook = WalletAddressBookStore()
-    @StateObject private var spider = SpiderDevnetStore()
+    @ObservedObject private var spider = SpiderDevnetStore.personalShared
     // Compatibility dependency for the existing ETH send view. The retired transport
     // is disabled by SpyderMessengerCutoverPolicy; never refresh or register chat.
     @StateObject private var chat = SpyderChatStore(persistsSelection: false)
@@ -110,8 +112,8 @@ struct RootWalletWorkspace: View {
                 case .profile: path.append(.profile)
                 case .touch, .request: break // no chat or demo request routes in Root
                 }
-            }, onActivity: { path.append(.activity) }, onAsset: { path.append(.asset($0)) }, isActive: path.isEmpty)
-            .navigationTitle("Spyder Wallet")
+            }, onActivity: { path.append(.activity) }, onAsset: { path.append(.asset($0)) }, isActive: path.isEmpty, peerDirectory: peers)
+            .navigationTitle("Spider Wallet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

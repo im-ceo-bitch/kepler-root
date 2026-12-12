@@ -6,13 +6,12 @@ import LocalAuthentication
 
 // Device-only credentials; never put the token, signing key or mnemonic in UserDefaults.
 private enum SpiderDevnetCredentials {
-    static let service = "com.spyder.wallet.devnet.gateway.v1"
     static let account = "bearer-token"
 
-    static func load() throws -> String? {
+    static func load(profile: WalletProfile) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: profile.gatewayService,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
@@ -27,10 +26,10 @@ private enum SpiderDevnetCredentials {
         return string
     }
 
-    static func save(_ token: String) throws {
+    static func save(_ token: String, profile: WalletProfile) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: profile.gatewayService,
             kSecAttrAccount as String: account
         ]
         let data = Data(token.utf8)
@@ -78,7 +77,7 @@ enum SpiderDevnetStoreError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notConfigured: "Сначала настройте HTTPS-шлюз Spider Devnet в профиле."
-        case .noWalletAddress: "Сначала откройте SPD-адрес с подтверждением Face ID."
+        case .noWalletAddress: "Сначала откройте SPD-адрес с системным подтверждением."
         case .pendingTransfer: "Есть незавершённая отправка. Сначала проверьте её финализацию, чтобы не повторить nonce."
         case .wrongSigner: "Ключ не совпадает с ранее полученным SPD-адресом. Отправка заблокирована."
         case .invalidRecipient: "Некорректный адрес Bech32m spider1… или попытка отправить себе."
@@ -93,9 +92,17 @@ enum SpiderDevnetStoreError: LocalizedError {
 
 @MainActor
 final class SpiderDevnetStore: ObservableObject {
-    private static let configurationKey = "spyder.devnet.v1.configuration"
-    private static let pendingKey = "spyder.devnet.v1.pending"
+    static let personalShared = SpiderDevnetStore(profile: .personal)
+    static let rootTestingShared = SpiderDevnetStore(profile: .rootTesting)
+    let profile: WalletProfile
+    private var configurationKey: String { profile.configurationKey }
+    private var pendingKey: String { profile.pendingKey }
+    private var otherStore: SpiderDevnetStore { profile == .rootTesting ? Self.personalShared : Self.rootTestingShared }
+    @Published private(set) var pendingUnreadable = false
+    private var sendingSender: String?
+    private var sendingGenesis: String?
     private var sessionEpoch = 0
+    private var authContext: LAContext?
     private(set) var walletID = WalletVault.legacyID
     @Published private(set) var configuring = false
     @Published private(set) var refreshedAt: Date?
@@ -114,12 +121,14 @@ final class SpiderDevnetStore: ObservableObject {
     @Published private(set) var activities: [SpiderCertifiedHistoryEntry] = []
     @Published var error: String?
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.configurationKey) {
+    private init(profile: WalletProfile) {
+        self.profile = profile
+        if let data = UserDefaults.standard.data(forKey: configurationKey) {
             configuration = try? JSONDecoder().decode(SpiderGatewayConfiguration.self, from: data)
         }
-        if let data = UserDefaults.standard.data(forKey: Self.pendingKey) {
-            pending = try? JSONDecoder().decode(SpiderPendingTransfer.self, from: data)
+        if let stored = UserDefaults.standard.object(forKey: pendingKey) {
+            if let data = stored as? Data { pending = try? JSONDecoder().decode(SpiderPendingTransfer.self, from: data) }
+            pendingUnreadable = pending == nil
         }
     }
 
@@ -155,7 +164,7 @@ final class SpiderDevnetStore: ObservableObject {
     }
 
     func configure(origin: String, genesis: String, token: String) async throws {
-        guard pending == nil, !sending, !configuring else { throw SpiderDevnetStoreError.pendingTransfer }
+        guard pending == nil, !pendingUnreadable, !sending, !configuring else { throw SpiderDevnetStoreError.pendingTransfer }
         let trimmedOrigin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveToken: String
         if token.isEmpty {
@@ -166,7 +175,7 @@ final class SpiderDevnetStore: ObservableObject {
                   previous.genesisHash == genesis.trimmingCharacters(in: .whitespacesAndNewlines) else {
                 throw SpiderDevnetStoreError.wrongConfiguration
             }
-            effectiveToken = try SpiderDevnetCredentials.load() ?? ""
+            effectiveToken = try SpiderDevnetCredentials.load(profile: profile) ?? ""
         } else { effectiveToken = token.trimmingCharacters(in: .whitespacesAndNewlines) }
         let newConfiguration = try Self.validate(trimmedOrigin, genesis: genesis, token: effectiveToken)
         configuring = true
@@ -178,10 +187,10 @@ final class SpiderDevnetStore: ObservableObject {
             devnetBearerToken: effectiveToken)
         _ = try await candidate.status()
         try Task.checkCancellation()
-        guard epoch == sessionEpoch, pending == nil, !sending else { throw SpiderDevnetStoreError.pendingTransfer }
+        guard epoch == sessionEpoch, pending == nil, !pendingUnreadable, !sending else { throw SpiderDevnetStoreError.pendingTransfer }
         let configData = try JSONEncoder().encode(newConfiguration)
-        if !token.isEmpty { try SpiderDevnetCredentials.save(effectiveToken) }
-        UserDefaults.standard.set(configData, forKey: Self.configurationKey)
+        if !token.isEmpty { try SpiderDevnetCredentials.save(effectiveToken, profile: profile) }
+        UserDefaults.standard.set(configData, forKey: configurationKey)
         configuration = newConfiguration
         sessionEpoch &+= 1  // invalidate responses from any previous network
         connected = false
@@ -195,9 +204,25 @@ final class SpiderDevnetStore: ObservableObject {
         // The candidate has verified identity, but balance must be read separately.
     }
 
+    /// Explicitly reuse only the limited Devnet gateway credential, not any signing key.
+    func connectLikeOtherProfile() async throws {
+        let source = otherStore
+        guard !source.configuring, let config = source.configuration,
+              let token = try SpiderDevnetCredentials.load(profile: source.profile) else {
+            throw SpiderDevnetStoreError.notConfigured
+        }
+        try await configure(origin: config.origin, genesis: config.genesisHash, token: token)
+    }
+
+    var otherProfileConfigured: Bool { otherStore.hasConfiguration }
+    var otherProfileNetworkDiffers: Bool {
+        guard let other = otherStore.configuration else { return false }
+        return configuration?.origin != other.origin || configuration?.genesisHash != other.genesisHash
+    }
+
     private func client() throws -> SpiderCertifiedWalletClient {
         guard let configuration, let url = URL(string: configuration.origin),
-              let token = try SpiderDevnetCredentials.load() else {
+              let token = try SpiderDevnetCredentials.load(profile: profile) else {
             throw SpiderDevnetStoreError.notConfigured
         }
         return try SpiderCertifiedWalletClient(readBaseURL: url, submitBaseURL: url,
@@ -206,13 +231,14 @@ final class SpiderDevnetStore: ObservableObject {
     }
 
     func selectAccount(_ id: String) {
-        guard id != walletID else { return }
+        guard profile == .personal, id != walletID else { return }
         clear()
         walletID = id
     }
 
     func clear() {
         sessionEpoch &+= 1
+        authContext?.invalidate(); authContext = nil
         // Screen lock only clears public address and session state. Non-secret pending IDs
         // remain persisted across lock/restart so we never silently reuse a pending nonce.
         address = nil
@@ -228,18 +254,20 @@ final class SpiderDevnetStore: ObservableObject {
     }
 
     func deriveAddress() {
-        guard !busy else { return }
+        guard !busy, !sending else { return }
         busy = true
         error = nil
         let epoch = sessionEpoch
         let selectedWalletID = walletID
+        let selectedProfile = profile
+        let context = LAContext(); authContext = context
         Task {
-            defer { busy = false }
+            defer { busy = false; if authContext === context { authContext = nil } }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try WalletSpiderProtocolV1.verifyPublicTestVector()
                     guard WalletSpiderDevnetSigner.verifyProtocolFixture() else { throw WalletSpiderProtocolV1.Failure.badVector }
-                    var words = try WalletVault.revealForSigning(id: selectedWalletID, reason: "Открыть адрес SPD", context: LAContext())
+                    var words = try WalletVault.revealForSigning(id: selectedWalletID, reason: "Открыть адрес SPD · \(selectedProfile.title)", context: context, profile: selectedProfile)
                     defer { words.removeAll(keepingCapacity: false) }
                     let key = try WalletSpiderProtocolV1.devnetSigningKey(mnemonic: words.joined(separator: " "))
                     return WalletSpiderDevnetSigner.address(for: key.publicKey.rawRepresentation)
@@ -278,7 +306,7 @@ final class SpiderDevnetStore: ObservableObject {
                 if proof.finalized, let height = proof.height, let hash = proof.block_hash {
                     latestConfirmed = SpiderCompletedTransfer(id: pending.id, height: height, blockHash: hash)
                     self.pending = nil
-                    UserDefaults.standard.removeObject(forKey: Self.pendingKey)
+                    UserDefaults.standard.removeObject(forKey: pendingKey)
                     let updated = try await client.account(address)
                     guard epoch == sessionEpoch, self.address == address else { return }
                     balanceAtomic = updated.balances["SPD", default: 0]
@@ -288,7 +316,7 @@ final class SpiderDevnetStore: ObservableObject {
                     // tx was never finalized. No future valid inclusion is possible.
                     latestExpired = pending.id
                     self.pending = nil
-                    UserDefaults.standard.removeObject(forKey: Self.pendingKey)
+                    UserDefaults.standard.removeObject(forKey: pendingKey)
                 }
             }
             error = nil
@@ -304,10 +332,16 @@ final class SpiderDevnetStore: ObservableObject {
 
     // Exact SPD atomic units, never floating point rounding.
     func send(to recipientInput: String, amountText: String) async throws {
-        guard !sending, !configuring else { throw SpiderDevnetStoreError.pendingTransfer }
-        guard let address else { throw SpiderDevnetStoreError.noWalletAddress }
+        guard !sending, !configuring, !busy else { throw SpiderDevnetStoreError.pendingTransfer }
+        guard let address, connected else { throw SpiderDevnetStoreError.noWalletAddress }
         guard hasConfiguration else { throw SpiderDevnetStoreError.notConfigured }
-        guard pending == nil else { throw SpiderDevnetStoreError.pendingTransfer }
+        guard pending == nil, !pendingUnreadable, !otherStore.pendingUnreadable else { throw SpiderDevnetStoreError.pendingTransfer }
+        // Importing the same seed into both profiles must not bypass nonce reservations.
+        let selectedGenesis = configuration?.genesisHash
+        guard !(otherStore.pending?.sender == address && otherStore.pending?.genesisHash == selectedGenesis),
+              !(otherStore.sendingSender == address && otherStore.sendingGenesis == selectedGenesis) else {
+            throw SpiderDevnetStoreError.pendingTransfer
+        }
         let recipient = recipientInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard WalletSpiderDevnetSigner.isValidAddress(recipient), recipient != address else {
             throw SpiderDevnetStoreError.invalidRecipient
@@ -316,15 +350,18 @@ final class SpiderDevnetStore: ObservableObject {
             throw SpiderDevnetStoreError.invalidAmount
         }
         sending = true
+        sendingSender = address; sendingGenesis = selectedGenesis
         latestConfirmed = nil
         latestExpired = nil
         let epoch = sessionEpoch
         let selectedWalletID = walletID
-        defer { sending = false }
+        let selectedProfile = profile
+        let context = LAContext(); authContext = context
+        defer { sending = false; sendingSender = nil; sendingGenesis = nil; if authContext === context { authContext = nil } }
         let client = try client()
         let signingKey = try await Task.detached(priority: .userInitiated) {
             try WalletSpiderProtocolV1.verifyPublicTestVector()
-            var words = try WalletVault.revealForSigning(id: selectedWalletID, reason: "Подписать перевод тестовых SPD", context: LAContext())
+            var words = try WalletVault.revealForSigning(id: selectedWalletID, reason: "Подписать перевод тестовых SPD · \(selectedProfile.title)", context: context, profile: selectedProfile)
             defer { words.removeAll(keepingCapacity: false) }
             return try WalletSpiderProtocolV1.devnetSigningKey(mnemonic: words.joined(separator: " "))
         }.value
@@ -342,7 +379,7 @@ final class SpiderDevnetStore: ObservableObject {
         // HTTP 202 is ONLY queued; keep pending until certified finality is observed.
         if pending?.sender == address, pending?.recipient == recipient, pending?.genesisHash == genesis {
             pending?.queued = true
-            if let pending { UserDefaults.standard.set(try JSONEncoder().encode(pending), forKey: Self.pendingKey) }
+            if let pending { UserDefaults.standard.set(try JSONEncoder().encode(pending), forKey: pendingKey) }
         }
         await refresh()
     }
@@ -350,7 +387,7 @@ final class SpiderDevnetStore: ObservableObject {
     // On network timeout, replay only the previously signed transaction. Creating
     // another signature with the same certified nonce is forbidden until resolved.
     func retryPending() async throws {
-        guard !sending, !configuring else { throw SpiderDevnetStoreError.pendingTransfer }
+        guard !sending, !configuring, !pendingUnreadable, !otherStore.pendingUnreadable else { throw SpiderDevnetStoreError.pendingTransfer }
         guard let address, let original = pendingForAddress else {
             throw SpiderDevnetStoreError.noWalletAddress
         }
@@ -363,9 +400,12 @@ final class SpiderDevnetStore: ObservableObject {
               signed.payload.chain_id == WalletSpiderDevnetSigner.chainID else {
             throw SpiderDevnetStoreError.retryUnavailable
         }
+        guard !(otherStore.pending?.sender == address && otherStore.pending?.genesisHash == original.genesisHash),
+              !(otherStore.sendingSender == address && otherStore.sendingGenesis == original.genesisHash) else { throw SpiderDevnetStoreError.pendingTransfer }
         sending = true
+        sendingSender = address; sendingGenesis = original.genesisHash
         let epoch = sessionEpoch
-        defer { sending = false }
+        defer { sending = false; sendingSender = nil; sendingGenesis = nil }
         let client = try client()
         let proof = try await client.confirmation(original.id)
         guard epoch == sessionEpoch, self.address == address else {
@@ -387,12 +427,12 @@ final class SpiderDevnetStore: ObservableObject {
             throw SpiderWalletBridgeError.invalidFinalityResponse
         }
         pending?.queued = true
-        if let pending { UserDefaults.standard.set(try JSONEncoder().encode(pending), forKey: Self.pendingKey) }
+        if let pending { UserDefaults.standard.set(try JSONEncoder().encode(pending), forKey: pendingKey) }
         await refresh()
     }
 
     private func recordPrepared(_ transfer: SpiderQueuedDevnetTransfer, genesis: String, epoch: Int) throws {
-        guard epoch == sessionEpoch, address == transfer.from, pending == nil,
+        guard epoch == sessionEpoch, address == transfer.from, pending == nil, !pendingUnreadable,
               configuration?.genesisHash == genesis else { throw SpiderDevnetStoreError.pendingTransfer }
         let item = SpiderPendingTransfer(id: transfer.id, sender: transfer.from,
                     recipient: transfer.to, amountAtomic: transfer.amountAtomic,
@@ -401,7 +441,7 @@ final class SpiderDevnetStore: ObservableObject {
                     signed: transfer.signed)
         pending = item
         let data = try JSONEncoder().encode(item)
-        UserDefaults.standard.set(data, forKey: Self.pendingKey)
+        UserDefaults.standard.set(data, forKey: pendingKey)
         guard UserDefaults.standard.synchronize() else {
             throw SpiderDevnetStoreError.pendingPersistence
         }

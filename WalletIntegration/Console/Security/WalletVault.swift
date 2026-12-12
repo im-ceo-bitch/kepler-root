@@ -9,6 +9,13 @@ import BIP39MnemonicKit
 enum WalletVault {
     private static let service = "com.spyder.wallet.spyder.wallet.v1"
     static let legacyID = "primary"
+    private static let rootTestingService = "com.spyder.root.wallet.devnet.seed.v1"
+    private static func seedService(_ profile: WalletProfile) -> String {
+        profile == .rootTesting ? rootTestingService : service
+    }
+    private static func validID(_ id: String, profile: WalletProfile) -> Bool {
+        profile == .rootTesting ? id == legacyID : validAccountID(id)
+    }
     private static let indexService = "com.spyder.wallet.account-index.v1"
     // Serialize read/modify/write reservations within this process.
     private static let mutationLock = NSLock()
@@ -101,11 +108,11 @@ enum WalletVault {
         return normalized
     }
 
-    static func exists(id: String = legacyID) -> Bool {
-        guard validAccountID(id) else { return false }
+    static func exists(id: String = legacyID, profile: WalletProfile = .personal) -> Bool {
+        guard validID(id, profile: profile) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: seedService(profile),
             kSecAttrAccount as String: accountName(id),
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
@@ -115,10 +122,10 @@ enum WalletVault {
         return result == errSecSuccess || result == errSecInteractionNotAllowed
     }
 
-    static func save(_ rawPhrase: String, id: String = legacyID) throws {
+    static func save(_ rawPhrase: String, id: String = legacyID, profile: WalletProfile = .personal) throws {
         mutationLock.lock(); defer { mutationLock.unlock() }
-        guard validAccountID(id) else { throw VaultError.invalidAccountIndex }
-        guard !exists(id: id) else { throw VaultError.alreadyExists }
+        guard validID(id, profile: profile) else { throw VaultError.invalidAccountIndex }
+        guard !exists(id: id, profile: profile) else { throw VaultError.alreadyExists }
         let phrase = try canonicalPhrase(rawPhrase)
         let context = LAContext()
         var error: NSError?
@@ -132,7 +139,7 @@ enum WalletVault {
         }
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: seedService(profile),
             kSecAttrAccount as String: accountName(id),
             kSecAttrAccessControl as String: access,
             kSecValueData as String: Data(phrase.utf8),
@@ -142,31 +149,31 @@ enum WalletVault {
         // the seed write, WalletAccess filters the stale index entry through exists(id:).
         // This ordering prevents a successfully stored seed from becoming undiscoverable when
         // the subsequent index write fails.
-        try registerAccount(id)
+        if profile == .personal { try registerAccount(id) }
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else {
             // The seed was not created. Roll back the reservation; a failed rollback is safe
             // (the stale public ID is filtered) but must be surfaced for diagnostics.
-            if status != errSecDuplicateItem { try unregisterAccount(id) }
+            if profile == .personal, status != errSecDuplicateItem { try unregisterAccount(id) }
             throw VaultError.failed(status)
         }
     }
 
-    static func revealForBackup(id: String = legacyID) throws -> [String] {
-        try readWords(id: id, reason: "Подтвердите доступ к секретной фразе Spyder Wallet", context: LAContext())
+    static func revealForBackup(id: String = legacyID, profile: WalletProfile = .personal) throws -> [String] {
+        try readWords(id: id, reason: "Подтвердите доступ к секретной фразе Spyder Wallet", context: LAContext(), profile: profile)
     }
 
-    static func revealForSigning(id: String, reason: String, context: LAContext) throws -> [String] {
-        try readWords(id: id, reason: reason, context: context)
+    static func revealForSigning(id: String, reason: String, context: LAContext, profile: WalletProfile = .personal) throws -> [String] {
+        try readWords(id: id, reason: reason, context: context, profile: profile)
     }
 
-    private static func readWords(id: String, reason: String, context: LAContext) throws -> [String] {
-        guard validAccountID(id) else { throw VaultError.notFound }
+    private static func readWords(id: String, reason: String, context: LAContext, profile: WalletProfile) throws -> [String] {
+        guard validID(id, profile: profile) else { throw VaultError.notFound }
         context.localizedReason = reason
         defer { context.invalidate() }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: seedService(profile),
             kSecAttrAccount as String: accountName(id),
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true,
