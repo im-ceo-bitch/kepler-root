@@ -187,6 +187,30 @@ import UIKit
             throw RootSessionLost()
         }
     }
+    func messengerStatus() async throws -> RootMessengerStatus {
+        try await readAdministrative("/admin/messenger/status")
+    }
+    func messengerConfig() async throws -> RootMessengerConfig {
+        try await readAdministrative("/admin/messenger/config")
+    }
+    func messengerAction(service: RootMessengerService, action: RootMessengerAction) async throws -> RootAck {
+        guard unlocked, connected, rootAuthority == .verified, !busy, !refreshing,
+              let api, api.managedSessionID != nil, let key else {
+            throw RootFailure.message("Требуется активный сеанс Root. Дождись обновления данных.")
+        }
+        let version = epoch
+        busy = true
+        defer { busy = false }
+        do {
+            let body = try JSONEncoder().encode(RootMessengerCommand(service: service, action: action))
+            let result: RootAck = try await api.request(path: "/admin/messenger/action", method: "POST", body: body, key: key, serverID: serverID)
+            guard version == epoch, connected, unlocked, !Task.isCancelled else { throw CancellationError() }
+            return result
+        } catch is RootSessionLost {
+            if version == epoch { busy = false; lock(); error = RootSessionLost().localizedDescription }
+            throw RootSessionLost()
+        }
+    }
     func explorer(_ suffix: String) async throws -> RootExplorerResponse {
         guard let trusted, suffix.range(of: #"^(blocks/(latest|[1-9][0-9]{0,19})|transactions/[0-9a-f]{64}|accounts/spider1[023456789acdefghjklmnpqrstuvwxyz]{38}(/history/(latest|[1-9][0-9]{0,19}))?)$"#, options: .regularExpression) != nil else { throw RootFailure.message("Некорректный запрос Explorer.") }
         let result: RootExplorerResponse = try await readAdministrative("/admin/explorer/" + suffix)

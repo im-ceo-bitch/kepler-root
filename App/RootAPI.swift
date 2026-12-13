@@ -172,7 +172,21 @@ struct RootAudit: Decodable {
     let entries: [Entry]
 }
 struct RootAccount: Decodable { let address: String; let nonce: UInt64; let balances: [String: UInt64]; let height: UInt64 }
-struct RootTreasury: Decodable { let account: RootAccount? }
+struct RootTreasury: Decodable { let account: RootAccount?; var history: RootTreasuryHistory? = nil }
+struct RootAuditPage: Decodable { let entries: [RootAudit.Entry]; let next_before_id: Int? }
+struct RootExplorerResponse: Decodable {
+    struct Block: Decodable {
+        struct Transaction: Decodable, Identifiable {
+            let id: String
+            let payload: RootTreasuryHistory.Entry.Signed.Payload
+        }
+        let height: UInt64; let timestamp_ms: UInt64
+        let hash: String; let prev_hash: String; let state_root: String; let transactions_root: String
+        let transactions: [Transaction]
+    }
+    let chain_id: String; let genesis_hash: String; let finality: String; let checkpoint: UInt64
+    let block: Block?; let account: RootAccount?; let history: RootTreasuryHistory?; let not_found: Bool?
+}
 struct RootWalletAccess: Decodable { let token: String; let genesis_hash: String }
 struct RootAck: Decodable { let status: String; let id: String? }
 struct RootTreasuryProof: Decodable { let status: String; let address: String }

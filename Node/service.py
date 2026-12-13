@@ -8,9 +8,10 @@ import argparse, hashlib, hmac, json, os, re, secrets, shutil, signal, sqlite3, 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
-from consensus import snapshot, read_all, read_all_detailed, receipt_state
+from consensus import snapshot, read_all, read_all_detailed, receipt_state, CHAIN, FINALITY, height
 from notifications import Notifications, UnavailableNotifications, WALLET_PATHS, validate_subscription, TOKEN, ENV
 from supervisor import last_network_exit, sample_processes
+from messenger_mac import MessengerMac, ControlError
 from mainnet_readiness import readiness as mainnet_readiness
 from mainnet_account_review import load_review
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -41,6 +42,7 @@ def preimage(server_id, stamp, nonce, method, path, body, session=None):
 #   (and again by the gateway and the chain). The admin key alone cannot move funds.
 ADMIN_ROUTES=frozenset({
     ('GET','/admin/status'),('GET','/admin/audit'),('GET','/admin/notifications'),
+    ('GET','/admin/messenger/status'),('GET','/admin/messenger/config'),('POST','/admin/messenger/action'),
     ('POST','/admin/sessions/open'),('GET','/admin/sessions'),('POST','/admin/sessions/end'),
     ('GET','/admin/treasury'),('GET','/admin/authority'),          # read-only views
     ('POST','/admin/network/create'),('POST','/admin/network/start'),
@@ -55,9 +57,13 @@ TREASURY_ROUTES=frozenset({
     ('POST','/admin/treasury/retry'),      # re-delivers ONLY an already treasury-signed transfer (re-verified)
     ('POST','/admin/treasury/authority'),  # proof of treasury key possession (no state change)
 })
+EXPLORER_PATH=re.compile(r'/admin/explorer/(blocks/(latest|[1-9][0-9]{0,19})|transactions/[0-9a-f]{64}|accounts/spider1[023456789acdefghjklmnpqrstuvwxyz]{38}(/history/(latest|[1-9][0-9]{0,19}))?)\Z')
+AUDIT_PAGE=re.compile(r'/admin/audit/before/([1-9][0-9]{0,18})\Z')
 def route_authority(method,path):
     if (method,path) in TREASURY_ROUTES:return 'treasury'
     if (method,path) in ADMIN_ROUTES:return 'admin'
+    if method=='GET' and EXPLORER_PATH.fullmatch(path):return 'admin'
+    if method=='GET' and AUDIT_PAGE.fullmatch(path) and int(path.rsplit('/',1)[1])<2**63:return 'admin'
     return None
 
 SESSION_OPEN='/admin/sessions/open'
@@ -67,7 +73,8 @@ SESSION_ROUTES=frozenset({SESSION_OPEN,SESSION_LIST,SESSION_END})
 SESSION_TTL=12*3600
 SESSION_MAX=12
 SESSION_ACTIVE=90
-SESSION_QUIET=frozenset({SESSION_OPEN,SESSION_LIST,SESSION_END,'/admin/pair/status'})
+MESSENGER_ROUTES=frozenset({'/admin/messenger/status','/admin/messenger/config','/admin/messenger/action'})
+SESSION_QUIET=frozenset({SESSION_OPEN,SESSION_LIST,SESSION_END,'/admin/pair/status','/admin/messenger/status','/admin/messenger/config'})
 PAIR_CLAIM='/pair/claim'
 PAIR_OWNER=frozenset({'/admin/pair/create','/admin/pair/status','/admin/pair/approve'})
 OWNER_ONLY=PAIR_OWNER | frozenset({'/admin/devices','/admin/devices/enroll','/admin/devices/revoke','/admin/network/create','/admin/wallet-access',
@@ -88,6 +95,7 @@ class RootService:
         self.config=json.loads((self.home/'owner.json').read_text())
         self.owner=self.config['public_key'];self.server_id=self.config['server_id']
         self.network=self.home/'network';self.lock=threading.RLock();self.processes={};self.handles={}
+        self.messenger=MessengerMac(self.home)
         self.db=sqlite3.connect(self.home/'admin.sqlite3',check_same_thread=False)
         self.db.execute('CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER, action TEXT, result TEXT)')
@@ -139,7 +147,7 @@ class RootService:
             if session is not None:
                 if not self.db.execute('SELECT 1 FROM root_sessions WHERE id=? AND owner_key=? AND ended IS NULL AND expires>?',(session,key,now)).fetchone():
                     raise Rejected('session_ended_or_expired',401)
-            elif path!=SESSION_OPEN and (self.sessions_required or path in SESSION_ROUTES):
+            elif path!=SESSION_OPEN and (self.sessions_required or path in SESSION_ROUTES or path in MESSENGER_ROUTES):
                 raise Rejected('session_required',401)
             self.db.execute('DELETE FROM nonces WHERE expires < ?',(now,))
             try:self.db.execute('INSERT INTO nonces VALUES (?,?)',(nonce,now+120));self.db.commit()
@@ -275,6 +283,59 @@ class RootService:
         except Exception:return None
     def consensus(self):
         return snapshot(self.manifest(),read_all_detailed,self.verify_block)
+    def explorer(self,path):
+        # Restore the pre-existing client read-only contract. No submission, key
+        # access or network switching; require consensus and compare all four RPCs.
+        if not EXPLORER_PATH.fullmatch(path):raise Rejected('invalid_explorer_path')
+        if not self.desired_running or self.stopping:raise Rejected('network_not_running',503)
+        m=self.manifest();c=self.consensus();checkpoint=c.get('common_height')
+        if not m or c.get('state')!='agreed' or not height(checkpoint) or checkpoint==0:raise Rejected('consensus_not_agreed',503)
+        g=m['genesis_hash'];result={'chain_id':CHAIN,'genesis_hash':g,'finality':FINALITY,'checkpoint':checkpoint}
+        def identical(uri):
+            rows=read_all(uri)
+            if len(rows)!=4 or any(not isinstance(r,dict) for r in rows) or any(json.dumps(r,sort_keys=True)!=json.dumps(rows[0],sort_keys=True) for r in rows[1:]):raise Rejected('explorer_rpc_mismatch',502)
+            return rows[0]
+        def cursor(raw):
+            value=checkpoint if raw=='latest' else int(raw)
+            if not 0<value<=checkpoint:raise Rejected('height_outside_checkpoint',409)
+            return value
+        def block_at(h):
+            response=identical('/v1/blocks/'+str(h));b=response['block']
+            if response.get('finality')!=FINALITY or b['height']!=h:raise ValueError('wrong block')
+            self.verify_block(b,genesis_hash=g)
+            if h==checkpoint and b['hash']!=c.get('block_hash'):raise ValueError('wrong checkpoint hash')
+            txs=[{'id':self.transaction_id(t),'payload':t['payload']} for t in b['transactions']]
+            if len(set(t['id'] for t in txs))!=len(txs):raise ValueError('duplicate transaction')
+            return {**b,'transactions':txs}
+        parts=path.split('/')[3:]
+        try:
+            if parts[0]=='blocks':result['block']=block_at(cursor(parts[1]))
+            elif parts[0]=='transactions':
+                tid=parts[1];receipt=identical('/v1/transactions/'+tid+'/status')
+                if receipt.get('chain_id')!=CHAIN or receipt.get('id')!=tid:raise ValueError('wrong receipt')
+                if receipt.get('finalized') is False:result['not_found']=True
+                elif receipt.get('finalized') is True:
+                    b=block_at(cursor(str(receipt['height'])))
+                    if b['hash']!=receipt['block_hash'] or self.transaction_id(receipt['transaction'])!=tid or tid not in [t['id'] for t in b['transactions']]:raise ValueError('invalid receipt')
+                    result['block']=b
+                else:raise ValueError('invalid receipt status')
+            elif len(parts)==2:
+                a=identical('/v1/accounts/'+parts[1])
+                if a.get('chain_id')!=CHAIN or a.get('address')!=parts[1] or a.get('finality')!=FINALITY or a.get('height')!=checkpoint or not height(a.get('nonce')) or not isinstance(a.get('balances'),dict) or not all(isinstance(k,str) and height(v) for k,v in a['balances'].items()):raise ValueError('wrong account')
+                result['account']=a
+            else:
+                before=cursor(parts[3]);history=identical('/v1/accounts/'+parts[1]+'/transactions/'+str(before))
+                if history.get('chain_id')!=CHAIN or history.get('account')!=parts[1] or history.get('finality')!=FINALITY or not height(history.get('tip_height')) or history['tip_height']<checkpoint or history.get('next_before_height')!=(before-20 if before>20 else None):raise ValueError('wrong history')
+                entries=history['transactions']
+                if not isinstance(entries,list) or len(entries)>20*128:raise ValueError('unbounded history')
+                ids=set()
+                for e in entries:
+                    tx=e['transaction'];payload=tx['payload'];tid=e['id'];h=e['height']
+                    if e.get('status')!='included_in_verified_devnet_block' or not height(h) or not max(1,before-19)<=h<=before or not HEX64.fullmatch(e['block_hash']) or tid in ids or self.transaction_id(tx)!=tid or payload['chain_id']!=CHAIN or parts[1] not in (payload['sender'],payload['recipient']):raise ValueError('invalid history entry')
+                    ids.add(tid)
+                result['history']=history
+            return result
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError):raise Rejected('invalid_explorer_evidence',502)
     def status(self):
         self.advance_stop()
         manifest=self.manifest();chain=self.rpc('/v1/status') if manifest and self.desired_running and not self.stopping else None
@@ -675,6 +736,27 @@ class RootService:
             if not isinstance(b,dict):raise Rejected('invalid_json')
             if path in SESSION_ROUTES:return self.session_command(path,b,actor,session)
             if claim or path in PAIR_OWNER:return self.pairing(path,b,actor)
+            if path in MESSENGER_ROUTES:
+                # Signed managed-session authentication is required even on legacy Root installs.
+                if actor is None or session is None or not self.db.execute('SELECT 1 FROM root_sessions WHERE id=? AND owner_key=? AND ended IS NULL AND expires>?',(session,actor,int(time.time()))).fetchone():raise Rejected('session_required',401)
+                try:
+                    if method=='GET':
+                        if b:raise Rejected('invalid_messenger_payload')
+                        if path=='/admin/messenger/config':return {'json':self.messenger.export()}
+                        result=self.messenger.status()
+                        rows=self.db.execute("SELECT id,at,action,result FROM audit WHERE action LIKE '/admin/messenger/action/%' ORDER BY id DESC LIMIT 30").fetchall()
+                        result['events']=[dict(zip(['id','at','action','result'],r)) for r in rows]
+                        return result
+                    if set(b)!={'service','action'} or not isinstance(b['service'],str) or not isinstance(b['action'],str):raise Rejected('invalid_messenger_payload')
+                    from messenger_mac import JOBS
+                    if b['service'] not in JOBS or b['action'] not in ('start','stop','restart'):raise Rejected('invalid_messenger_action')
+                    audit_path=path+'/'+b['service']+'/'+b['action']
+                    try:result=self.messenger.action(b['service'],b['action'])
+                    except ControlError as exc:
+                        self.log(audit_path,exc.code);raise
+                    self.log(audit_path,result['status']);return result
+                except ControlError as exc:raise Rejected(exc.code,409)
+            if method=='GET' and EXPLORER_PATH.fullmatch(path):return self.explorer(path)
             if method=='GET' and path=='/admin/status':return self.status()
             if path in ('/admin/devices','/admin/devices/enroll','/admin/devices/revoke'):
                 if actor!=self.owner:raise Rejected('owner_required',403)
@@ -684,9 +766,10 @@ class RootService:
             if method=='POST' and path in ('/admin/notifications/register','/admin/notifications/unregister'):
                 if set(b)!= {'device_token','environment'} or not isinstance(b['device_token'],str) or not TOKEN.fullmatch(b['device_token']) or b['environment'] not in ENV:raise Rejected('invalid_subscription')
                 return self.notifications.subscribe('root',actor or self.owner,b['device_token'],b['environment'],'',0,path.rsplit('/',1)[1])
-            if method=='GET' and path=='/admin/audit':
-                rows=self.db.execute('SELECT id,at,action,result FROM audit ORDER BY id DESC LIMIT 100').fetchall()
-                return {'entries':[dict(zip(['id','at','action','result'],r)) for r in rows]}
+            if method=='GET' and (path=='/admin/audit' or AUDIT_PAGE.fullmatch(path)):
+                if path=='/admin/audit':rows=self.db.execute('SELECT id,at,action,result FROM audit ORDER BY id DESC LIMIT 101').fetchall()
+                else:rows=self.db.execute('SELECT id,at,action,result FROM audit WHERE id<? ORDER BY id DESC LIMIT 101',(int(path.rsplit('/',1)[1]),)).fetchall()
+                return {'entries':[dict(zip(['id','at','action','result'],r)) for r in rows[:100]],'next_before_id':rows[99][0] if len(rows)>100 else None}
             if method=='GET' and path=='/admin/treasury':
                 m=self.manifest()
                 if not m:raise Rejected('create_network_first',409)

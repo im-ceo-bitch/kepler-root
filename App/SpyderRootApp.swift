@@ -125,8 +125,9 @@ private enum RootPresentationError {
 }
 
 // Shared presentation system. Native tab/sidebar/toolbar materials are left to SwiftUI.
-private enum RootDesign {
+enum RootDesign {
     static let accent = Color(red: 0.80, green: 0.075, blue: 0.12)
+    static let brandRed = accent
     static let radius: CGFloat = 26
     static let spacing: CGFloat = 16
     static let line = Color.primary.opacity(0.075)
@@ -146,7 +147,7 @@ private enum RootDesign {
     }
 }
 
-private struct RootActionStyle: ButtonStyle {
+struct RootActionStyle: ButtonStyle {
     enum Kind: Equatable { case primary, secondary, destructive }
     var kind: Kind = .primary
     @Environment(\.isEnabled) private var enabled
@@ -172,7 +173,7 @@ private extension View {
     }
 }
 
-private struct RootPanel<Content: View>: View {
+struct RootPanel<Content: View>: View {
     let title: String?
     let content: Content
     init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
@@ -190,7 +191,7 @@ private struct RootPanel<Content: View>: View {
     }
 }
 
-private struct RootPage<Content: View>: View {
+struct RootPage<Content: View>: View {
     let content: Content
     init(@ViewBuilder content: () -> Content) { self.content = content() }
     var body: some View {
@@ -224,7 +225,7 @@ private struct RootBrandMark: View {
     }
 }
 
-private struct RootPageHeading: View {
+struct RootPageHeading: View {
     let title: String
     let subtitle: String
     var body: some View {
@@ -235,7 +236,7 @@ private struct RootPageHeading: View {
     }
 }
 
-private struct RootStatusPill: View {
+struct RootStatusPill: View {
     let text: String
     var color: Color = .secondary
     var body: some View {
@@ -248,7 +249,7 @@ private struct RootStatusPill: View {
     }
 }
 
-private struct RootMenuRow: View {
+struct RootMenuRow: View {
     let icon: String
     let title: String
     let subtitle: String
@@ -268,7 +269,7 @@ private struct RootMenuRow: View {
     }
 }
 
-private struct RootTechnicalText: View {
+struct RootTechnicalText: View {
     let label: String
     let value: String
     var body: some View {
@@ -388,6 +389,7 @@ private struct RootWelcome: View {
 
 enum RootSection: String, CaseIterable, Identifiable, Hashable {
     case overview = "Обзор", network = "Сеть", treasury = "SPD", validators = "Ноды", audit = "Журнал", connection = "Ещё"
+    case messenger = "Spider Network"
     #if os(macOS)
     case spiderConnect = "Spider Connect"
     #endif
@@ -398,7 +400,7 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
     static let primary: [Self] = [.overview, .network, .treasury, .validators, .connection]
     #endif
     #if os(macOS)
-    static let desktop: [Self] = [.overview, .network, .treasury, .validators, .spiderConnect, .connection]
+    static let desktop: [Self] = [.overview, .network, .treasury, .validators, .messenger, .spiderConnect, .connection]
     #endif
     var requiresServer: Bool {
         #if os(macOS)
@@ -417,6 +419,7 @@ enum RootSection: String, CaseIterable, Identifiable, Hashable {
         #endif
         case .overview: "square.grid.2x2"
         case .network: "network"
+        case .messenger: "antenna.radiowaves.left.and.right"
         case .treasury: "wallet.bifold"
         case .validators: "server.rack"
         case .audit: "list.bullet.rectangle"
@@ -945,6 +948,7 @@ private struct RootConsole: View {
         #endif
         case .overview: overview
         case .network: network
+        case .messenger: RootMessengerWorkspace()
         case .treasury: treasury
         case .validators: validators
         case .audit: audit
@@ -1146,9 +1150,21 @@ private struct RootConsole: View {
             }
         }
     }
+    private var messengerEntry: some View {
+        #if os(iOS)
+        NavigationLink { RootMessengerWorkspace().navigationTitle("Spider Network").navigationBarTitleDisplayMode(.inline) } label: {
+            RootMenuRow(icon: "antenna.radiowaves.left.and.right", title: "Spider Network", subtitle: "Управление Messenger на MacBook")
+        }.buttonStyle(.plain)
+        #else
+        Button { navigate(.messenger) } label: {
+            RootMenuRow(icon: "antenna.radiowaves.left.and.right", title: "Spider Network", subtitle: "Управление Messenger на MacBook")
+        }.buttonStyle(.plain)
+        #endif
+    }
     private var network: some View {
         RootPage {
             RootPageHeading(title: "Сеть", subtitle: "Состояние блокчейна и финализация")
+            RootPanel { messengerEntry }
             RootPanel {
                 Button { showIssuanceReview = true } label: {
                     RootMenuRow(icon: "checkmark.shield", title: "Эмиссия SPD", subtitle: "Офлайн-кандидат · без выпуска монет")
@@ -1460,6 +1476,8 @@ private struct RootConsole: View {
                 Button { Task { await root.revealWalletAccess(); if root.access != nil { showAccess = true } } } label: { RootMenuRow(icon: "wallet.bifold", title: "Spyder Wallet", subtitle: "Доступ к тестовой сети") }.buttonStyle(.plain).disabled(!root.connected || blocked || root.status?.manifest == nil)
             }
             RootPanel("Система") {
+                messengerEntry
+                Divider()
                 #if os(iOS)
                 NavigationLink { audit.navigationTitle("Журнал") } label: { RootMenuRow(icon: "list.bullet.rectangle", title: "Журнал операций", subtitle: "История действий") }.buttonStyle(.plain)
                 #else
@@ -1565,5 +1583,177 @@ private struct RootConsole: View {
     }
     private func formatSPD(_ units: UInt64) -> String {
         NSDecimalNumber(decimal: Decimal(units) / Decimal(1_000_000_000)).stringValue
+    }
+}
+
+
+// Separate local Messenger pilot. The existing SPD/treasury console is unchanged.
+@MainActor private struct RootMessengerWorkspace: View {
+    @EnvironmentObject private var root: RootStore
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var snapshot: RootMessengerStatus?
+    @State private var lastRead: Date?
+    @State private var loading = false
+    @State private var performing = false
+    @State private var fault: String?
+    @State private var receipt: String?
+    @State private var config: String?
+    @State private var pendingService: RootMessengerService?
+    @State private var pendingAction: RootMessengerAction?
+    @State private var confirming = false
+    @State private var visible = false
+    private var connected: Bool { root.connected && root.unlocked && root.rootAuthority == .verified && root.supportsManagedSessions }
+    private var fresh: Bool { connected && (lastRead.map { Date().timeIntervalSince($0) < 30 } ?? false) }
+    private var controlsDisabled: Bool { !fresh || loading || performing || root.busy || root.refreshing || !root.supportsManagedSessions }
+
+    var body: some View {
+        RootPage {
+            RootPageHeading(title: "Spider Network", subtitle: "Локальная инфраструктура Messenger · MacBook")
+            RootPanel {
+                Label("PILOT · Names Devnet", systemImage: "server.rack").font(.caption.weight(.semibold)).foregroundStyle(RootDesign.accent)
+                if !connected {
+                    Text("Нет подтверждённого подключения к Mac.").font(.title3.weight(.semibold))
+                    Text("Подключись к обновлённому Root Node через защищённый HTTPS и активный сеанс. Сеть не работает внутри iPhone.").font(.footnote).foregroundStyle(.secondary)
+                } else if let snapshot, fresh {
+                    Text("\(snapshot.jobs.filter { $0.state == "running" }.count) / \(snapshot.jobs.count)").font(.system(size: 38, weight: .semibold, design: .rounded)).monospacedDigit()
+                    Text("Запущенные процессы · не статус доставки сообщений").font(.footnote).foregroundStyle(.secondary)
+                    if let load = snapshot.load_average, load.count == 3 {
+                        LabeledContent("Нагрузка Mac (1 / 5 / 15 мин)", value: load.map { String(format: "%.2f", $0) }.joined(separator: " / "))
+                    }
+                    Text("Наблюдение: " + Date(timeIntervalSince1970: Double(snapshot.observed_at)).formatted(date: .omitted, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Нет свежих данных").font(.title3.weight(.semibold))
+                }
+                Button { Task { await reload() } } label: {
+                    if loading { ProgressView().frame(maxWidth: .infinity) }
+                    else { Label("Обновить состояние", systemImage: "arrow.clockwise") }
+                }.buttonStyle(RootActionStyle(kind: .secondary)).disabled(!connected || loading || performing)
+                if let fault { Text(fault).font(.footnote).foregroundStyle(.red).textSelection(.enabled) }
+                if let receipt { Text(receipt).font(.footnote).foregroundStyle(.secondary) }
+            }
+            if let snapshot, fresh {
+                RootPanel("Identity Network") {
+                    if let manifest = snapshot.manifest {
+                        LabeledContent("Ответили на RPC", value: "\(snapshot.responding) / 4")
+                        ForEach(snapshot.validators) { node in
+                            HStack {
+                                Label("Validator \(node.id + 1)", systemImage: "server.rack")
+                                Spacer()
+                                Text(node.state == "responding" ? node.height.map { "Блок \($0)" } ?? "—" : node.state == "mismatch" ? "Другая сеть" : "Нет ответа").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                        RootTechnicalText(label: "Genesis", value: manifest.genesis_hash)
+                        RootTechnicalText(label: "Validator set", value: manifest.validator_set_hash)
+                        Text("RPC подтверждает доступность и совпадение идентификатора сети, а не криптографическую финальность.").font(.caption).foregroundStyle(.secondary)
+                    } else { Text("Names-сеть ещё не подготовлена на Mac или её параметры не прошли проверку.").font(.footnote).foregroundStyle(.secondary) }
+                }
+                ForEach(snapshot.jobs) { job in
+                    RootPanel {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: job.id.icon).font(.title2).foregroundStyle(RootDesign.accent).frame(width: 32)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(job.id.title).font(.headline)
+                                Text(job.id.subtitle).font(.caption).foregroundStyle(.secondary)
+                                Text(job.label).font(.subheadline.weight(.medium)).foregroundStyle(job.state == "running" ? Color.green : Color.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        if let pid = job.pid { LabeledContent("PID", value: String(pid)) }
+                        if let cpu = job.cpu_pct, cpu.isFinite, cpu >= 0 { LabeledContent("CPU процесса", value: String(format: "%.1f%%", cpu)) }
+                        if let rss = job.rss_bytes { LabeledContent("RAM процесса", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: rss), countStyle: .memory)) }
+                        if let runs = job.runs { LabeledContent("Запусков launchd", value: String(runs)) }
+                        if let exit = job.exit_code { LabeledContent("Последний код выхода", value: String(exit)) }
+                        if !job.actions.isEmpty {
+                            Text("KeepAlive настроен локально. Stop отключает запуск при входе. Метрики относятся к основному процессу, не ко всему дереву.").font(.caption).foregroundStyle(.secondary)
+                            ForEach(job.actions) { action in
+                                Button {
+                                    pendingService = job.id; pendingAction = action; confirming = true
+                                } label: { Text(action.title) }
+                                .buttonStyle(RootActionStyle(kind: action == .start ? .primary : action == .stop ? .destructive : .secondary))
+                                .disabled(controlsDisabled)
+                            }
+                        }
+                    }
+                }
+                RootPanel("TestFlight configuration") {
+                    Text("SPYDER_MESSENGER_NETWORK_JSON").font(.caption.monospaced()).textSelection(.enabled)
+                    Text("Только публичные параметры, заранее проверенные оператором на Mac. Экспорт не подтверждает доступность интернета или APNs.").font(.footnote).foregroundStyle(.secondary)
+                    if snapshot.export_available {
+                        Button("Получить проверенный JSON") { Task { await loadConfig() } }.buttonStyle(RootActionStyle(kind: .secondary)).disabled(controlsDisabled)
+                        if let config {
+                            ShareLink(item: config) { Label("Поделиться JSON", systemImage: "square.and.arrow.up") }.buttonStyle(RootActionStyle())
+                            Text(config).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    } else { Text("Конфигурация не подготовлена. Сначала настрой реальные адреса и проверь их на Mac.").font(.footnote).foregroundStyle(.secondary) }
+                }
+                RootPanel("Журнал управления") {
+                    if snapshot.events.isEmpty { Text("Нет зарегистрированных действий.").font(.footnote).foregroundStyle(.secondary) }
+                    ForEach(snapshot.events) { event in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(event.action.replacingOccurrences(of: "/admin/messenger/action/", with: "")).font(.subheadline.weight(.medium))
+                            Text(event.result).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            Text(Date(timeIntervalSince1970: Double(event.at)).formatted(date: .abbreviated, time: .standard)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Divider()
+                    }
+                    Text("Системные stdout/stderr остаются на Mac. Root не передаёт необработанные логи, в которых могут находиться токены и секретные данные.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            RootPanel("Границы пилота") {
+                Text("Один Mac — единая точка отказа. Сеть идентичности не является Mainnet SPD. Остановка пилота может прервать обработку данных; после запуска необходимо проверить восстановление и финальность. Публичная работа Messenger ещё не подтверждена.").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { visible = true }
+        .onDisappear { visible = false; config = nil; snapshot = nil; lastRead = nil }
+        .onChange(of: connected) { _, value in if !value { snapshot = nil; config = nil; lastRead = nil; confirming = false } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { config = nil } }
+        .task(id: connected && scenePhase == .active) {
+            guard connected, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                if !performing { await reload() }
+                do { try await Task.sleep(for: .seconds(12)) } catch { break }
+            }
+        }
+        .confirmationDialog("Управление процессом на Mac", isPresented: $confirming, titleVisibility: .visible) {
+            if let job = pendingService, let action = pendingAction {
+                Button(action.title + " " + job.title, role: action == .start ? nil : .destructive) { Task { await perform(job, action) } }
+            }
+            Button("Отмена", role: .cancel) { }
+        } message: {
+            Text("Команда относится только к пилотной сети Messenger. Остановка прерывает обслуживание пользователей. Существующая сеть SPD не меняется.")
+        }
+    }
+
+    private func reload() async {
+        guard connected, !loading, !performing else { return }
+        loading = true; defer { loading = false }
+        do {
+            let value = try await root.messengerStatus()
+            guard value.isValid else { throw RootFailure.message("Некорректный ответ Spider Network.") }
+            guard connected, !Task.isCancelled else { return }
+            if snapshot?.manifest?.genesis_hash != value.manifest?.genesis_hash || !value.export_available { config = nil }
+            snapshot = value; lastRead = Date(); fault = nil
+        } catch is CancellationError { }
+        catch { snapshot = nil; config = nil; lastRead = nil; fault = error.localizedDescription }
+    }
+    private func perform(_ job: RootMessengerService, _ action: RootMessengerAction) async {
+        guard !controlsDisabled, snapshot?.jobs.first(where: { $0.id == job })?.actions.contains(action) == true else { fault = "Дождись свежего состояния и повтори действие."; return }
+        performing = true; receipt = nil; config = nil
+        do {
+            let response = try await root.messengerAction(service: job, action: action)
+            guard connected else { performing = false; return }
+            receipt = "Команда принята: " + response.status + ". Проверь фактическое состояние процесса."
+        } catch { receipt = error.localizedDescription }
+        performing = false
+        if visible { await reload() }
+    }
+    private func loadConfig() async {
+        guard !controlsDisabled, snapshot?.export_available == true else { return }
+        performing = true; defer { performing = false }
+        do {
+            let result = try await root.messengerConfig()
+            guard connected, visible, scenePhase == .active, !Task.isCancelled else { return }
+            config = result.json; fault = nil
+        } catch { config = nil; fault = error.localizedDescription }
     }
 }
